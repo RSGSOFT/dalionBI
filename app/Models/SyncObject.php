@@ -1,0 +1,111 @@
+<?php
+
+namespace App\Models;
+
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Support\Carbon;
+
+class SyncObject extends Model
+{
+    protected $guarded = [];
+
+    protected $casts = [
+        'children' => 'array',
+        'has_record_type' => 'boolean',
+        'published' => 'boolean',
+        'enabled' => 'boolean',
+        'history_from' => 'date',
+        'history_done_at' => 'datetime',
+        'next_run_at' => 'datetime',
+        'last_success_at' => 'datetime',
+    ];
+
+    public function runs(): HasMany
+    {
+        return $this->hasMany(SyncRun::class);
+    }
+
+    /** Mapping from config/dalion_objects.php, or null when the object is kept as raw JSON. */
+    public function map(): ?array
+    {
+        return config('dalion_objects')[$this->entity] ?? null;
+    }
+
+    public function byDate(): bool
+    {
+        return isset($this->map()['date']) || ($this->map() === null && ($this->prefix === 'Document' || $this->has_record_type));
+    }
+
+    /** Next start strictly after $from. */
+    public function computeNextRun(?Carbon $from = null): ?Carbon
+    {
+        $from = ($from ?? now())->copy();
+
+        if (! $this->enabled || $this->schedule_type === 'manual') {
+            return null;
+        }
+        if ($this->schedule_type === 'interval') {
+            return $from->addMinutes(max(5, (int) $this->interval_minutes));
+        }
+
+        $candidates = [];
+        foreach (self::parseTimes((string) $this->daily_at) as $time) {
+            foreach ([0, 1] as $day) {
+                $at = $from->copy()->addDays($day)->setTimeFromTimeString($time);
+                if ($at->gt($from)) {
+                    $candidates[] = $at;
+                }
+            }
+        }
+
+        return $candidates ? collect($candidates)->sort()->first() : null;
+    }
+
+    /** "2:00, 14:30" => ["02:00", "14:30"]; an empty array when any part is invalid. */
+    public static function parseTimes(string $value): array
+    {
+        $times = [];
+        foreach (preg_split('/[\s,;]+/', trim($value), -1, PREG_SPLIT_NO_EMPTY) as $part) {
+            if (! preg_match('/^([01]?\d|2[0-3]):([0-5]\d)$/', $part, $m)) {
+                return [];
+            }
+            $times[] = sprintf('%02d:%s', $m[1], $m[2]);
+        }
+        sort($times);
+
+        return array_values(array_unique($times));
+    }
+
+    public function scheduleLabel(): string
+    {
+        return match ($this->schedule_type) {
+            'manual' => 'Вручную',
+            'interval' => $this->interval_minutes % 60 === 0
+                ? 'Каждые '.($this->interval_minutes / 60).' ч'
+                : 'Каждые '.$this->interval_minutes.' мин',
+            default => 'Ежедневно в '.$this->daily_at,
+        };
+    }
+
+    public function queueRun(string $trigger, ?string $mode = null): SyncRun
+    {
+        $active = $this->runs()->whereIn('status', ['queued', 'running'])->first();
+
+        return $active ?? $this->runs()->create([
+            'mode' => $mode ?? $this->defaultMode(),
+            'trigger' => $trigger,
+            'status' => 'queued',
+        ]);
+    }
+
+    public function defaultMode(): string
+    {
+        return match (true) {
+            $this->kind === 'balance' => 'snapshot',
+            ! $this->byDate() => 'full',
+            $this->history_done_at === null => 'history',
+            default => 'recent',
+        };
+    }
+}
