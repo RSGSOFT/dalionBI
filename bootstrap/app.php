@@ -1,7 +1,7 @@
 <?php
 
 use App\Http\Controllers\McpController;
-use App\Http\Middleware\AdminOnly;
+use App\Http\Middleware\LocalOnly;
 use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Configuration\Exceptions;
 use Illuminate\Foundation\Configuration\Middleware;
@@ -16,7 +16,7 @@ return Application::configure(basePath: dirname(__DIR__))
         then: fn () => Route::post('/mcp', McpController::class)->middleware('throttle:mcp'),
     )
     ->withMiddleware(function (Middleware $middleware): void {
-        //
+        $middleware->prepend(LocalOnly::class);
     })
     ->withExceptions(function (Exceptions $exceptions): void {
         //

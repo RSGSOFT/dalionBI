@@ -281,6 +281,22 @@ class WarehouseTest extends TestCase
         return $this->postJson('/mcp', ['jsonrpc' => '2.0', 'id' => 1, 'method' => $method, 'params' => $params], $token ? ['Authorization' => "Bearer {$token}"] : []);
     }
 
+    public function test_only_mcp_answers_from_outside(): void
+    {
+        $outside = [['REMOTE_ADDR' => '192.168.1.50'], ['REMOTE_ADDR' => '127.0.0.1', 'HTTP_X_FORWARDED_FOR' => '8.8.8.8']];
+        AppSetting::set('mcp_enabled', '1');
+        foreach ($outside as $server) {
+            foreach (['/', '/login', '/up', '/mcp-access', '/mcp/x'] as $page) {
+                $this->call('GET', $page, server: $server)->assertStatus(403);
+            }
+            $this->call('POST', '/login', ['login' => 'admin', 'password' => 'secret'], server: $server)->assertStatus(403);
+            $this->call('POST', '/livewire/update', server: $server)->assertStatus(403);
+            // 401 comes from the token check, so the request got through.
+            $this->call('POST', '/mcp', server: $server)->assertStatus(401);
+        }
+        $this->call('GET', '/login', server: ['REMOTE_ADDR' => '127.0.0.1'])->assertOk();
+    }
+
     public function test_mcp_access_and_reports(): void
     {
         $this->mcp('tools/list')->assertStatus(403);
