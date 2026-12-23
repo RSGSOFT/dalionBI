@@ -12,19 +12,13 @@ class Overview extends Component
 {
     use EditsSchedule;
 
-    public function sampleAll(): void
+    /** Switch on everything the reports use and load it in full now, without waiting for the schedule. */
+    public function loadForReports(): void
     {
-        $objects = SyncObject::whereNotNull('table_name')->where(fn ($q) => $q->where('published', true)->orWhereNull('published'))->get();
-        $objects->each(fn ($o) => $o->queueRun('manual', 'sample'));
-        session()->flash('ok', "В очередь поставлена проба по 100 записей: {$objects->count()} объектов. После неё догрузятся связанные записи.");
-        $this->redirectRoute('overview');
-    }
-
-    public function enableRecommended(): void
-    {
-        $objects = SyncObject::whereIn('entity', config('dalion.recommended'))->get();
+        $objects = SyncObject::whereIn('entity', SyncObject::reportObjects())->get();
         $this->applyTo($objects, ['enabled' => true]);
-        session()->flash('ok', "Включено объектов: {$objects->count()}. Они загрузятся по своему расписанию.");
+        $objects->each(fn ($o) => $o->queueRun('manual'));
+        session()->flash('ok', "Полная загрузка поставлена в очередь: {$objects->count()} видов данных. Дальше они обновляются по расписанию.");
         $this->redirectRoute('overview');
     }
 
@@ -38,6 +32,7 @@ class Overview extends Component
         return view('livewire.overview', [
             'schedulerAlive' => $seen && now()->diffInMinutes($seen, true) < 5,
             'seen' => $seen,
+            'missing' => SyncObject::whereIn('entity', SyncObject::reportObjects())->whereNull('history_done_at')->count(),
             'enabled' => SyncObject::where('enabled', true)->count(),
             'total' => SyncObject::count(),
             'active' => SyncRun::with('object')->whereIn('status', ['queued', 'running'])->orderByDesc('status')->orderBy('id')->limit(8)->get(),

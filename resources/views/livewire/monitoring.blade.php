@@ -20,12 +20,12 @@
     <label class="flex items-center gap-2 text-sm"><input type="checkbox" class="size-4 accent-brand" wire:model.live="onlyProblems">Только требующие внимания</label>
 
     <div class="panel overflow-x-auto"><table class="table">
-        <thead><tr><th>Состояние</th><th>Объект</th><th>Последний запуск</th><th class="num">Время</th><th class="num">Записей</th><th>Последний успех</th><th>Следующий запуск</th><th class="num">Успешно за 7 дней</th><th></th></tr></thead>
+        <thead><tr><th>Состояние</th><th>Данные</th><th>Последний запуск</th><th class="num">Время</th><th class="num">Записей</th><th>Последний успех</th><th>Следующий запуск</th><th class="num">Успешно за 7 дней</th><th></th></tr></thead>
         <tbody>@forelse ($jobs as $job)
             @php([$o, $run, $state] = [$job['object'], $job['run'], $job['state']])
             <tr wire:key="j-{{ $o->id }}">
                 <td><x-status :value="$state" /></td>
-                <td class="min-w-72 break-all">{{ $o->entity }}<div class="hint">{{ $o->scheduleLabel() }}</div>
+                <td class="min-w-56">{{ $o->label() }}<div class="hint">{{ $o->scheduleLabel() }}</div>
                     @if ($state === 'failed' || $state === 'stopped') <div class="text-xs text-red-700">{{ $run->error }}</div>
                     @elseif ($state === 'stuck') <div class="text-xs text-red-700">Нет отклика с {{ ($run->heartbeat_at ?? $run->started_at ?? $run->created_at)->format('d.m.Y H:i') }}</div>
                     @elseif ($state === 'overdue') <div class="text-xs text-red-700">{{ $busy ? 'Ждёт: идёт другая загрузка' : 'Не началась вовремя' }}</div>
@@ -39,6 +39,6 @@
                 <td class="num">{{ $job['week'] ? $job['week']->good.' из '.$job['week']->total : '–' }}</td>
                 <td class="text-right">@unless (in_array($state, ['running', 'queued', 'stuck'])) <button type="button" class="btn-link" wire:click="start({{ $o->id }})">{{ in_array($state, ['failed', 'stopped']) ? 'Продолжить' : 'Запустить' }}</button> @endunless</td>
             </tr>
-        @empty <tr><td colspan="9" class="py-8! text-center text-zinc-600">{{ $total ? 'Всё в порядке' : 'Включите объекты с расписанием, и они появятся здесь' }}</td></tr> @endforelse</tbody>
+        @empty <tr><td colspan="9" class="py-8! text-center text-zinc-600">{{ $total ? 'Всё в порядке' : 'Включите данные с расписанием, и они появятся здесь' }}</td></tr> @endforelse</tbody>
     </table></div>
 </div>

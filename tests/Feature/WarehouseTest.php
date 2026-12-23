@@ -233,7 +233,7 @@ class WarehouseTest extends TestCase
         $this->get('/')->assertRedirect('/login');
         $this->post('/login', ['login' => 'admin', 'password' => 'wrong'])->assertSessionHasErrors('login');
         $this->post('/login', ['login' => 'admin', 'password' => 'secret'])->assertRedirect('/');
-        foreach (['/', '/objects/Catalog', '/monitoring', '/schedule', '/runs', '/relations', '/mcp-access', '/settings'] as $page) {
+        foreach (['/', '/data/sales', '/monitoring', '/schedule', '/runs', '/relations', '/mcp-access', '/settings'] as $page) {
             $this->get($page)->assertOk();
         }
         config(['dalion.admin.password' => 'changed']);
@@ -262,17 +262,17 @@ class WarehouseTest extends TestCase
     public function test_group_and_single_schedule_change(): void
     {
         $this->object('Document_Счет')->update(['enabled' => true]);
-        Livewire::test(Schedule::class)->call('open', 'Document')->set('scheduleType', 'interval')->set('intervalMinutes', 45)->call('save')->assertHasNoErrors();
+        Livewire::test(Schedule::class)->call('open', 'sales')->set('scheduleType', 'interval')->set('intervalMinutes', 45)->call('save')->assertHasNoErrors();
         $this->assertSame(45, (int) $this->object('Document_Счет')->interval_minutes);
-        $this->assertNotSame(45, (int) $this->object('Document_Затраты')->interval_minutes);
+        $this->assertNotSame(45, (int) $this->object('Document_РасходнаяНакладная')->interval_minutes);
 
         $id = $this->object('Catalog_Чеки')->id;
-        Livewire::test(Objects::class, ['prefix' => 'Catalog'])
+        Livewire::test(Objects::class, ['topic' => 'sales'])
             ->call('edit', $id)->set('dailyAt', '99:00')->call('save')->assertHasErrors('dailyAt')
             ->set('dailyAt', '7:15')->call('save')->assertHasNoErrors();
         $this->assertSame('07:15', $this->object('Catalog_Чеки')->daily_at);
 
-        Livewire::test(Objects::class, ['prefix' => 'Catalog'])->set('search', 'фирм')->assertSee('cat_companies')->assertDontSee('cat_receipts')
+        Livewire::test(Objects::class, ['topic' => 'company'])->set('search', 'фирм')->assertSee('Ваши юридические лица')->assertDontSee('Кассиры')
             ->set('selected', [(string) $this->object('Catalog_Фирмы')->id])->call('bulkEnable', true);
         $this->assertTrue($this->object('Catalog_Фирмы')->enabled);
         $this->assertFalse($this->object('Catalog_Чеки')->enabled);
@@ -280,7 +280,43 @@ class WarehouseTest extends TestCase
 
     private function mcp(string $method, array $params = [], ?string $token = null)
     {
-        return $this->postJson('/mcp', ['jsonrpc' => '2.0', 'id' => 1, 'method' => $method, 'params' => $params], $token ? ['Authorization' => "Bearer {$token}"] : []);
+        return $this->postJson('/api/mcp', ['jsonrpc' => '2.0', 'id' => 1, 'method' => $method, 'params' => $params], $token ? ['Authorization' => "Bearer {$token}"] : []);
+    }
+
+    public function test_every_mapped_object_is_explained(): void
+    {
+        $listed = array_merge(...array_map(fn ($t) => array_keys($t['objects']), array_values(config('dalion_topics'))));
+        $this->assertEqualsCanonicalizing(array_keys(config('dalion_objects')), $listed);
+        $this->assertSame(0, SyncObject::inTopic('other')->count());
+
+        $raw = new SyncObject(['entity' => 'InformationRegister_ГрафикРаботыТО', 'name' => 'ГрафикРаботыТО']);
+        $this->assertSame(['other', 'График работы то', null], [$raw->topic(), $raw->label(), $raw->about()]);
+        $page = Livewire::test(Objects::class, ['topic' => 'purchases']);
+        $this->assertSame('AccumulationRegister_Закупки', $page->viewData('objects')->first()->entity);
+
+        // Changing the first day and pressing the button in the form loads from the new day.
+        $prices = $this->object('InformationRegister_ЦеныНоменклатуры');
+        Livewire::test(Objects::class, ['topic' => 'products'])->call('edit', $prices->id)->set('historyFrom', '2020-01-01')->call('loadHistory')->assertHasNoErrors();
+        $this->assertSame('2020-01-01', $prices->fresh()->history_from->toDateString());
+        $this->assertSame('history', $prices->runs()->value('mode'));
+    }
+
+    public function test_main_page_loads_reports_data_in_full(): void
+    {
+        $sales = $this->object('AccumulationRegister_Продажи');
+        $waiting = $sales->queueRun('manual', 'sample');
+        $busy = $this->object('Catalog_Склады')->queueRun('manual', 'sample');
+        $busy->update(['status' => 'running']);
+
+        Livewire::test(\App\Livewire\Overview::class)->assertSee('Загрузить полностью')->call('loadForReports');
+        $this->assertSame('history', $waiting->fresh()->mode);
+        $this->assertSame('sample', $busy->fresh()->mode); // a load that already runs is left alone
+        $this->assertSame('full', $this->object('Catalog_Номенклатура')->runs()->value('mode'));
+        $this->assertSame('snapshot', $this->object('AccumulationRegister_ОстаткиНоменклатуры')->runs()->value('mode'));
+        $this->assertSame(count(SyncObject::reportObjects()), SyncObject::where('enabled', true)->count());
+
+        SyncObject::query()->update(['history_done_at' => now()]);
+        Livewire::test(\App\Livewire\Overview::class)->assertDontSee('Загрузить полностью');
     }
 
     public function test_monitoring_shows_job_states(): void
@@ -313,18 +349,18 @@ class WarehouseTest extends TestCase
         Livewire::test(Monitoring::class)->assertSee('Планировщик работает');
     }
 
-    public function test_only_mcp_answers_from_outside(): void
+    public function test_only_the_api_answers_from_outside(): void
     {
         $outside = [['REMOTE_ADDR' => '192.168.1.50'], ['REMOTE_ADDR' => '127.0.0.1', 'HTTP_X_FORWARDED_FOR' => '8.8.8.8']];
         AppSetting::set('mcp_enabled', '1');
         foreach ($outside as $server) {
-            foreach (['/', '/login', '/up', '/mcp-access', '/mcp/x'] as $page) {
+            foreach (['/', '/login', '/up', '/mcp-access', '/mcp', '/apix/mcp'] as $page) {
                 $this->call('GET', $page, server: $server)->assertStatus(403);
             }
             $this->call('POST', '/login', ['login' => 'admin', 'password' => 'secret'], server: $server)->assertStatus(403);
             $this->call('POST', '/livewire/update', server: $server)->assertStatus(403);
             // 401 comes from the token check, so the request got through.
-            $this->call('POST', '/mcp', server: $server)->assertStatus(401);
+            $this->call('POST', '/api/mcp', server: $server)->assertStatus(401);
         }
         $this->call('GET', '/login', server: ['REMOTE_ADDR' => '127.0.0.1'])->assertOk();
     }

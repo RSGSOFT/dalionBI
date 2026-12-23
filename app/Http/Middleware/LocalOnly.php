@@ -6,7 +6,7 @@ use Closure;
 use Illuminate\Http\Request;
 use Symfony\Component\HttpFoundation\IpUtils;
 
-/** The panel opens only on this computer. From outside only /mcp answers, and it checks its own token. */
+/** The panel opens only on this computer. From outside only routes/api.php answers; its routes check their own keys. */
 class LocalOnly
 {
     // A tunnel or proxy on this computer connects from 127.0.0.1; these headers show the visitor is remote.
@@ -14,7 +14,7 @@ class LocalOnly
 
     public function handle(Request $request, Closure $next)
     {
-        if ($request->is('mcp')) {
+        if ($request->is('api/*')) {
             return $next($request);
         }
 

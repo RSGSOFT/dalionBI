@@ -11,7 +11,7 @@ class Objects extends Component
 {
     use EditsSchedule, WithPagination;
 
-    public string $prefix;
+    public string $topic;
 
     #[Url(as: 'q')]
     public string $search = '';
@@ -27,6 +27,8 @@ class Objects extends Component
 
     public ?int $editing = null;
 
+    public bool $more = false;
+
     public $recentDays = 30;
 
     public $pageSize = 1000;
@@ -37,10 +39,10 @@ class Objects extends Component
 
     public string $message = '';
 
-    public function mount(string $prefix): void
+    public function mount(string $topic): void
     {
-        abort_unless(SyncObject::where('prefix', $prefix)->exists(), 404);
-        $this->prefix = $prefix;
+        abort_unless(isset(config('dalion_topics')[$topic]), 404);
+        $this->topic = $topic;
     }
 
     public function updating(string $name): void
@@ -54,7 +56,7 @@ class Objects extends Component
 
     private function group()
     {
-        return SyncObject::where('prefix', $this->prefix);
+        return SyncObject::inTopic($this->topic);
     }
 
     private function query()
@@ -62,17 +64,21 @@ class Objects extends Component
         $search = mb_strtolower(trim($this->search));
         $query = $this->group()
             ->when($this->filter === 'enabled', fn ($q) => $q->where('enabled', true))
-            ->when($this->filter === 'table', fn ($q) => $q->whereNotNull('table_name'))
+            ->when($this->filter === 'reports', fn ($q) => $q->whereIn('entity', SyncObject::reportObjects()))
             ->when($this->filter === 'failed', fn ($q) => $q->where('last_status', 'failed'));
 
         if ($search !== '') {
             // Matched in PHP: SQLite lower() does not handle Cyrillic.
-            $ids = $this->group()->get(['id', 'name', 'title', 'table_name'])
-                ->filter(fn ($o) => str_contains(mb_strtolower("{$o->name} {$o->title} {$o->table_name}"), $search))->pluck('id');
+            $ids = $this->group()->get(['id', 'entity', 'name', 'title', 'table_name'])
+                ->filter(fn ($o) => str_contains(mb_strtolower("{$o->name} {$o->title} {$o->table_name} {$o->about()}"), $search))->pluck('id');
             $query->whereIn('id', $ids);
         }
 
-        return $query->orderByRaw('case when table_name is null then 1 else 0 end')->orderBy('name');
+        // In the order of the config: the most useful first.
+        $order = array_keys(config("dalion_topics.{$this->topic}.objects"));
+
+        return $query->when($order, fn ($q) => $q->orderByRaw('case entity '.str_repeat('when ? then ? ', count($order)).'end',
+            array_merge(...array_map(fn ($e, $i) => [$e, $i], $order, array_keys($order)))))->orderBy('name');
     }
 
     private function targets()
@@ -131,7 +137,7 @@ class Objects extends Component
             $object->update(['history_done_at' => null]);
         }
         $run = $object->queueRun('manual', $mode);
-        $this->message = $run->wasRecentlyCreated ? "{$object->name}: в очереди" : "{$object->name}: загрузка уже идёт или ждёт в очереди";
+        $this->message = $run->wasRecentlyCreated || $run->wasChanged('mode') ? "{$object->label()}: в очереди" : "{$object->label()}: загрузка уже идёт или ждёт в очереди";
         $this->editing = null;
     }
 
@@ -150,6 +156,7 @@ class Objects extends Component
         $o = $this->group()->findOrFail($id);
         $this->resetValidation();
         $this->editing = $id;
+        $this->more = false;
         $this->scheduleType = $o->schedule_type;
         $this->intervalMinutes = $o->interval_minutes;
         $this->dailyAt = $o->daily_at;
@@ -157,6 +164,14 @@ class Objects extends Component
         $this->pageSize = $o->page_size;
         $this->sliceDays = $o->slice_days;
         $this->historyFrom = $o->history_from?->toDateString();
+    }
+
+    /** The date typed in the form counts too, so it is saved first. */
+    public function loadHistory(): void
+    {
+        $id = $this->editing;
+        $this->save();
+        $this->runNow($id, 'history');
     }
 
     public function save(): void
@@ -189,7 +204,8 @@ class Objects extends Component
             'found' => $objects->total(),
             'enabledCount' => $this->group()->where('enabled', true)->count(),
             'groupCount' => $this->group()->count(),
+            'info' => config('dalion_topics')[$this->topic],
             'current' => $this->editing ? SyncObject::find($this->editing) : null,
-        ])->title($this->prefix);
+        ])->title(config('dalion_topics')[$this->topic]['label']);
     }
 }

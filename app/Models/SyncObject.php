@@ -49,6 +49,46 @@ class SyncObject extends Model
         };
     }
 
+    public function topic(): string
+    {
+        foreach (config('dalion_topics') as $topic => $info) {
+            if (isset($info['objects'][$this->entity])) {
+                return $topic;
+            }
+        }
+
+        return 'other';
+    }
+
+    public function scopeInTopic($query, string $topic): void
+    {
+        $topic === 'other'
+            ? $query->whereNotIn('entity', array_merge(...array_map(fn ($t) => array_keys($t['objects']), array_values(config('dalion_topics')))))
+            : $query->whereIn('entity', array_keys(config("dalion_topics.{$topic}.objects")));
+    }
+
+    /** Name for people: the 1C title, or "КурсыВалют" split into words. */
+    public function label(): string
+    {
+        return $this->title ?: mb_convert_case(mb_substr($this->name, 0, 1), MB_CASE_UPPER)
+            .mb_strtolower(mb_substr(preg_replace('/(?<=\p{Ll})(?=\p{Lu})|_/u', ' ', $this->name), 1));
+    }
+
+    public function about(): ?string
+    {
+        return config('dalion_topics')[$this->topic()]['objects'][$this->entity] ?? null;
+    }
+
+    public function neededForReports(): bool
+    {
+        return in_array($this->entity, self::reportObjects(), true);
+    }
+
+    public static function reportObjects(): array
+    {
+        return [...config('dalion.recommended'), 'InformationRegister_Штрихкоды'];
+    }
+
     /** Mapping from config/dalion_objects.php, or null when the object is kept as raw JSON. */
     public function map(): ?array
     {
@@ -114,6 +154,11 @@ class SyncObject extends Model
     public function queueRun(string $trigger, ?string $mode = null): SyncRun
     {
         $active = $this->runs()->whereIn('status', ['queued', 'running'])->first();
+
+        // A full load asked for while a trial load waits replaces it.
+        if ($active?->status === 'queued' && $active->mode === 'sample' && $mode !== 'sample') {
+            $active->update(['mode' => $mode ?? $this->defaultMode()]);
+        }
 
         return $active ?? $this->runs()->create([
             'mode' => $mode ?? $this->defaultMode(),

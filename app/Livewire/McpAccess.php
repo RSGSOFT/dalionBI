@@ -54,7 +54,7 @@ class McpAccess extends Component
                 'command' => PHP_OS_FAMILY === 'Windows' ? 'D:\\OSPanel\\modules\\PHP-8.2\\php.exe' : 'php',
                 'args' => [base_path('artisan'), 'dalion:mcp'],
             ]]], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE),
-            'url' => url('/mcp'),
+            'url' => rtrim(config('app.url'), '/').'/api/mcp',
         ])->title('MCP для Claude');
     }
 }

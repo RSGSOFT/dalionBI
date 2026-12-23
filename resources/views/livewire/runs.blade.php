@@ -6,11 +6,11 @@
         </select>
     </div>
     <div class="panel overflow-x-auto"><table class="table">
-        <thead><tr><th>Начало</th><th>Объект</th><th>Загрузка</th><th>Состояние</th><th class="num">Записей</th><th class="num">Время</th><th>Подробности</th><th></th></tr></thead>
+        <thead><tr><th>Начало</th><th>Данные</th><th>Загрузка</th><th>Состояние</th><th class="num">Записей</th><th class="num">Время</th><th>Подробности</th><th></th></tr></thead>
         <tbody>@forelse ($runs as $run)
             <tr wire:key="r-{{ $run->id }}">
                 <td class="whitespace-nowrap tabular-nums">{{ ($run->started_at ?? $run->created_at)->format('d.m.Y H:i:s') }}</td>
-                <td class="min-w-48 break-all">{{ $run->object->entity }}</td>
+                <td class="min-w-48 break-all">{{ $run->object->label() }}</td>
                 <td class="whitespace-nowrap">{{ $run->modeLabel() }}<div class="hint">{{ $run->trigger === 'schedule' ? 'по расписанию' : 'вручную' }}</div></td>
                 <td><x-status :value="$run->status" /></td>
                 <td class="num">{{ number_format($run->rows_read, 0, ',', ' ') }}@if ($run->source_count !== null && $run->source_count != $run->rows_read)<div class="hint">в 1С {{ number_format($run->source_count, 0, ',', ' ') }}</div>@endif</td>

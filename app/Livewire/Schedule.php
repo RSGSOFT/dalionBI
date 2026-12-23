@@ -15,11 +15,11 @@ class Schedule extends Component
 
     public string $message = '';
 
-    public function open(string $prefix): void
+    public function open(string $topic): void
     {
         $this->resetValidation();
-        $this->group = $prefix;
-        $first = SyncObject::where('prefix', $prefix)->orderByDesc('enabled')->first();
+        $this->group = $topic;
+        $first = SyncObject::inTopic($topic)->orderByDesc('enabled')->first();
         $this->scheduleType = $first->schedule_type;
         $this->intervalMinutes = $first->interval_minutes;
         $this->dailyAt = $first->daily_at;
@@ -28,15 +28,15 @@ class Schedule extends Component
     public function save(): void
     {
         $data = $this->scheduleData();
-        $objects = SyncObject::where('prefix', $this->group)->when($this->onlyEnabled, fn ($q) => $q->where('enabled', true))->get();
+        $objects = SyncObject::inTopic($this->group)->when($this->onlyEnabled, fn ($q) => $q->where('enabled', true))->get();
         $this->applyTo($objects, $data);
-        $this->message = "{$this->group}: расписание изменено у {$objects->count()} объектов";
+        $this->message = config('dalion_topics')[$this->group]['label'].": расписание изменено у {$objects->count()} объектов";
         $this->group = null;
     }
 
     public function render()
     {
-        $groups = SyncObject::orderBy('prefix')->get()->groupBy('prefix')->map(fn ($g) => [
+        $groups = SyncObject::get()->groupBy(fn ($o) => $o->topic())->sortBy(fn ($g, $topic) => array_search($topic, array_keys(config('dalion_topics'))))->map(fn ($g) => [
             'total' => $g->count(),
             'enabled' => $g->where('enabled', true)->count(),
             'schedules' => $g->where('enabled', true)->countBy(fn ($o) => $o->scheduleLabel())->sortDesc(),
