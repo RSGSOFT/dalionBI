@@ -1,4 +1,4 @@
-<div class="max-w-5xl space-y-5" @if ($activeCount) wire:poll.5s @endif>
+<div class="space-y-5" @if ($activeCount) wire:poll.5s @endif>
     <h1 class="text-xl font-semibold">Обзор</h1>
     @if (session('ok')) <p class="note note-ok" role="status">{{ session('ok') }}</p> @endif
     @if (session('bad')) <p class="note note-bad" role="alert">{{ session('bad') }}</p> @endif
@@ -9,21 +9,16 @@
         </div>
     @endunless
 
-    <dl class="panel grid grid-cols-2 divide-zinc-200 max-md:gap-y-3 max-md:py-3 md:grid-cols-4 md:divide-x">
-        @foreach ([
-            ['Включено объектов', $enabled.' из '.$total],
-            ['Записей загружено сегодня', number_format($loadedToday, 0, ',', ' ')],
-            ['В работе и в очереди', $activeCount],
-            ['С ошибкой', $problemCount],
-        ] as [$label, $value])
-            <div class="px-4 md:py-3"><dt class="hint">{{ $label }}</dt><dd class="text-xl font-semibold tabular-nums">{{ $value }}</dd></div>
-        @endforeach
-    </dl>
+    <x-stats :items="[
+        'Включено объектов' => $enabled.' из '.$total,
+        'Записей загружено сегодня' => number_format($loadedToday, 0, ',', ' '),
+        'В работе и в очереди' => $activeCount,
+        'С ошибкой' => [$problemCount, $problemCount ? 'bad' : null],
+    ]" />
 
     <section class="panel divide-y divide-zinc-200">
         @foreach ([
-            ['Список объектов 1С', $refreshedAt ? 'Получен '.\Illuminate\Support\Carbon::parse($refreshedAt)->format('d.m.Y H:i').'.' : 'Ещё не получен. Начните с этого шага.', 'refreshObjects', 'Получить список', ! $refreshedAt],
-            ['Пробная загрузка', 'По 100 последних записей каждого объекта, затем связанные с ними товары, склады, контрагенты.', 'sampleAll', 'Загрузить по 100', (bool) $refreshedAt && ! $enabled],
+            ['Пробная загрузка', 'По 100 последних записей каждого объекта, затем связанные с ними товары, склады, контрагенты.', 'sampleAll', 'Загрузить по 100', ! $enabled],
             ['Рекомендуемый набор', 'Включает '.count(config('dalion.recommended')).' объекта: товары, склады, чеки, продажи, закупки, остатки, цены.', 'enableRecommended', 'Включить набор', false],
         ] as [$title, $text, $action, $button, $main])
             <div class="flex flex-wrap items-center justify-between gap-3 px-4 py-3">

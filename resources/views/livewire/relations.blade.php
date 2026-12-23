@@ -1,4 +1,4 @@
-<div class="max-w-5xl space-y-4">
+<div class="space-y-4">
     <div class="flex flex-wrap items-end justify-between gap-3">
         <div><h1 class="text-xl font-semibold">Связи</h1><p class="text-sm text-zinc-600">{{ $at ? 'Проверено '.\Illuminate\Support\Carbon::parse($at)->format('d.m.Y H:i').": связей с данными {$filled} из {$total}, неполных {$broken}." : "Всего связей: {$total}. Проверки ещё не было." }}</p></div>
         <div class="flex gap-2">

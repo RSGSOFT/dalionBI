@@ -6,7 +6,7 @@
     <title>{{ $title ?? 'Вход' }} · DALION BI</title>
     @vite(['resources/css/app.css', 'resources/js/app.js'])
 </head>
-<body class="min-h-screen bg-zinc-50 text-zinc-900 antialiased">
+<body class="min-h-screen bg-zinc-100 text-zinc-900 antialiased">
     {{ $slot }}
 </body>
 </html>

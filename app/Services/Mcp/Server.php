@@ -34,7 +34,7 @@ class Server
                 'protocolVersion' => in_array($params['protocolVersion'] ?? '', self::VERSIONS, true) ? $params['protocolVersion'] : self::VERSIONS[0],
                 'capabilities' => ['tools' => (object) []],
                 'serverInfo' => ['name' => 'dalion-bi', 'version' => '1.0.0'],
-                'instructions' => 'Read-only analytics over the DALION data warehouse. Call list_tables first: a table that is not complete holds only a trial load, so do not draw conclusions from its totals. Loads and settings are managed only in the admin panel.',
+                'instructions' => 'Read-only analytics over the DALION data warehouse. Call list_tables first: a table that is not complete holds only a trial load, so do not draw conclusions from its totals. Loads and settings are managed only in the admin panel. Prefer named periods (this_month, last_week) to dates. '.Tools::ENDING,
             ]),
             'ping' => $this->result($id, (object) []),
             'tools/list' => $this->result($id, ['tools' => $this->tools->definitions()]),

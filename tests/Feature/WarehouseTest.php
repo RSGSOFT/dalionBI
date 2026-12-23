@@ -4,6 +4,7 @@ namespace Tests\Feature;
 
 use App\Http\Middleware\AdminOnly;
 use App\Livewire\McpAccess;
+use App\Livewire\Monitoring;
 use App\Livewire\Objects;
 use App\Livewire\Schedule;
 use App\Models\AppSetting;
@@ -13,6 +14,7 @@ use App\Models\SyncRun;
 use App\Services\Dalion\Registry;
 use App\Services\Dalion\Worker;
 use App\Services\Mcp\Server;
+use App\Services\Mcp\Tools;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
@@ -231,7 +233,7 @@ class WarehouseTest extends TestCase
         $this->get('/')->assertRedirect('/login');
         $this->post('/login', ['login' => 'admin', 'password' => 'wrong'])->assertSessionHasErrors('login');
         $this->post('/login', ['login' => 'admin', 'password' => 'secret'])->assertRedirect('/');
-        foreach (['/', '/objects/Catalog', '/schedule', '/runs', '/relations', '/mcp-access', '/settings'] as $page) {
+        foreach (['/', '/objects/Catalog', '/monitoring', '/schedule', '/runs', '/relations', '/mcp-access', '/settings'] as $page) {
             $this->get($page)->assertOk();
         }
         config(['dalion.admin.password' => 'changed']);
@@ -281,6 +283,36 @@ class WarehouseTest extends TestCase
         return $this->postJson('/mcp', ['jsonrpc' => '2.0', 'id' => 1, 'method' => $method, 'params' => $params], $token ? ['Authorization' => "Bearer {$token}"] : []);
     }
 
+    public function test_monitoring_shows_job_states(): void
+    {
+        $this->assertSame(0, SyncObject::where('enabled', true)->count());
+        $make = function (string $entity, ?array $run, string $next = '2026-12-24 02:00:00') {
+            $object = $this->object($entity);
+            $object->update(['enabled' => true, 'next_run_at' => $next]);
+            $run && $object->runs()->create($run + ['mode' => 'full', 'trigger' => 'schedule', 'started_at' => now()->subHour()]);
+
+            return $object;
+        };
+        $failed = $make('Catalog_Фирмы', ['status' => 'failed', 'error' => 'Нет связи с 1С']);
+        $make('Catalog_Склады', ['status' => 'running', 'heartbeat_at' => now()->subMinutes(30)]);
+        $make('Catalog_Номенклатура', ['status' => 'running', 'heartbeat_at' => now()]);
+        $make('Catalog_Контрагенты', ['status' => 'success', 'finished_at' => now()], '2026-12-23 11:00:00');
+        $good = $make('Catalog_Сотрудники', ['status' => 'success', 'finished_at' => now()]);
+        $good->runs()->create(['mode' => 'sample', 'trigger' => 'manual', 'status' => 'failed']); // a trial load does not count
+        $make('Catalog_ВидыОплаты', null);
+        $make('Catalog_Чеки', null)->update(['schedule_type' => 'manual']);
+
+        $page = Livewire::test(Monitoring::class)->assertSee('Нет связи с 1С')->assertSee('Планировщик не работает');
+        $states = $page->viewData('jobs')->mapWithKeys(fn ($j) => [$j['object']->name => $j['state']])->all();
+        $this->assertSame(['Склады' => 'stuck', 'Фирмы' => 'failed', 'Контрагенты' => 'overdue', 'Номенклатура' => 'running', 'ВидыОплаты' => 'new', 'Сотрудники' => 'success'], $states);
+        $this->assertCount(3, $page->set('onlyProblems', true)->viewData('jobs'));
+
+        $page->call('start', $failed->id);
+        $this->assertSame(['queued'], $failed->runs()->pluck('status')->all());
+        AppSetting::set('scheduler_seen_at', now()->toDateTimeString());
+        Livewire::test(Monitoring::class)->assertSee('Планировщик работает');
+    }
+
     public function test_only_mcp_answers_from_outside(): void
     {
         $outside = [['REMOTE_ADDR' => '192.168.1.50'], ['REMOTE_ADDR' => '127.0.0.1', 'HTTP_X_FORWARDED_FOR' => '8.8.8.8']];
@@ -307,7 +339,7 @@ class WarehouseTest extends TestCase
         $this->mcp('initialize', ['protocolVersion' => '2025-03-26'], $token)->assertJsonPath('result.protocolVersion', '2025-03-26');
 
         $tools = $this->mcp('tools/list', [], $token)->json('result.tools');
-        $this->assertCount(8, $tools);
+        $this->assertCount(15, $tools);
         foreach ($tools as $tool) {
             $this->assertTrue($tool['annotations']['readOnlyHint']);
         }
@@ -332,6 +364,223 @@ class WarehouseTest extends TestCase
         $this->mcp('tools/call', ['name' => 'run_select', 'arguments' => ['sql' => 'select 1']], $token)->assertJsonPath('result.isError', true);
         DB::table('mcp_tokens')->update(['revoked_at' => now()]);
         $this->mcp('ping', [], $token)->assertStatus(401);
+    }
+
+    private function sale(string $day, string $product, float $quantity, float $amount, float $cost, ?string $warehouse = null): void
+    {
+        DB::table('reg_sales')->insert(['period' => $day.' 10:00:00', 'active' => true, 'product_uuid' => $product, 'warehouse_uuid' => $warehouse,
+            'quantity' => $quantity, 'amount' => $amount, 'cost' => $cost, 'discount_amount' => 0]);
+    }
+
+    private function tool(string $name, array $args = []): array
+    {
+        return json_decode(json_encode(app(Tools::class)->call($name, $args)), true);
+    }
+
+    public function test_compare_periods_explains_the_change(): void
+    {
+        DB::table('cat_products')->insert([['uuid' => self::A, 'name' => 'A'], ['uuid' => self::B, 'name' => 'B'], ['uuid' => self::C, 'name' => 'C']]);
+        $this->sale('2026-10-31', self::A, 100, 9999, 1); // outside both periods
+        $this->sale('2026-11-30', self::A, 10, 100, 60);
+        $this->sale('2026-11-05', self::B, 1, 50, 30);
+        $this->sale('2026-12-01', self::A, 12, 144, 84);
+        $this->sale('2026-12-31', self::C, 1, 20, 5);
+
+        $args = ['date_from' => '2026-12-01', 'date_to' => '2026-12-31', 'compare_with' => 'previous_month'];
+        $answer = $this->tool('compare_periods', $args);
+        $this->assertSame(['date_from' => '2026-11-01', 'date_to' => '2026-11-30'], $answer['summary']['previous']);
+        $row = $answer['rows'][0];
+        foreach (['revenue' => 164, 'revenue_before' => 150, 'revenue_change' => 14, 'volume_effect' => 20, 'price_effect' => 24, 'new_products' => 20,
+            'lost_products' => -50, 'other_effect' => 0, 'unit_cost_effect' => -12, 'profit_change' => 15] as $key => $value) {
+            $this->assertEquals($value, $row[$key], $key);
+        }
+        $this->assertSame(['B', 'A', 'C'], array_column($this->tool('compare_periods', $args + ['group_by' => 'product'])['rows'], 'product'));
+        // Test history starts on 1 December, so November is flagged.
+        $this->assertStringContainsString('2026-11-01', $answer['note']);
+
+        $answer = $this->tool('compare_periods', ['date_from' => '2026-12-11', 'date_to' => '2026-12-20']);
+        $this->assertSame(['date_from' => '2026-12-01', 'date_to' => '2026-12-10'], $answer['summary']['previous']);
+        $this->assertNull($this->tool('compare_periods', ['date_from' => '2025-01-01', 'date_to' => '2025-01-02'])['rows'][0]['revenue'] ?? null);
+
+        $this->expectException(\App\Services\Mcp\ToolException::class);
+        $this->tool('compare_periods', ['date_from' => '2026-10-01', 'date_to' => '2026-12-15', 'compare_with' => 'previous_month']);
+    }
+
+    public function test_stock_health_statuses(): void
+    {
+        $ids = [];
+        foreach (['soon', 'dead', 'much', 'gone', 'minus', 'fine', 'work', 'old'] as $i => $name) {
+            $ids[$name] = sprintf('%08d-0000-0000-0000-000000000000', $i + 1);
+            DB::table('cat_products')->insert(['uuid' => $ids[$name], 'name' => $name, 'service' => $name === 'work', 'is_archived' => $name === 'old']);
+        }
+        DB::table('cat_warehouses')->insert([['uuid' => self::A, 'name' => 'Центр'], ['uuid' => self::B, 'name' => 'Рынок']]);
+        foreach (['soon' => 5, 'dead' => 4, 'much' => 1000, 'minus' => -2, 'fine' => 30] as $name => $quantity) {
+            DB::table('reg_stock_balances')->insert(['snapshot_date' => '2026-12-23', 'taken_at' => '2026-12-23 08:00:00', 'product_uuid' => $ids[$name], 'warehouse_uuid' => self::A, 'quantity' => $quantity]);
+        }
+        DB::table('reg_stock_balances')->insert(['snapshot_date' => '2026-12-22', 'taken_at' => '2026-12-22 08:00:00', 'product_uuid' => $ids['soon'], 'warehouse_uuid' => self::A, 'quantity' => 777]);
+        foreach (['soon', 'much', 'gone', 'fine', 'work', 'old'] as $name) {
+            $this->sale('2026-12-10', $ids[$name], 30, 300, 150, self::A);
+        }
+        $this->sale('2026-12-23', $ids['soon'], 500, 5000, 2500, self::A); // unfinished snapshot day
+        DB::table('reg_purchases')->insert(['period' => '2026-12-05 00:00:00', 'active' => true, 'product_uuid' => $ids['dead'], 'quantity' => 10, 'cost' => 70]);
+
+        $answer = $this->tool('stock_health');
+        $rows = array_column($answer['rows'], null, 'product');
+        $this->assertSame(['minus' => 'negative', 'gone' => 'out_of_stock', 'soon' => 'runs_out', 'dead' => 'no_sales', 'much' => 'overstock', 'fine' => 'ok'], array_map(fn ($r) => $r['status'], $rows));
+        $this->assertEquals(5, $rows['soon']['days_left']);
+        $this->assertEquals(25, $rows['soon']['stock_value']);
+        $this->assertEquals(28, $rows['dead']['stock_value']);
+        $this->assertSame('2026-12-05', $rows['dead']['last_purchase']);
+
+        $only = $this->tool('stock_health', ['status' => 'no_sales', 'group_by' => 'product_warehouse', 'warehouse' => 'центр']);
+        $this->assertCount(1, $only['rows']);
+        $this->assertSame('Центр', $only['rows'][0]['warehouse']);
+        $this->assertSame(1, $only['summary']['statuses']['overstock']['positions']);
+        $this->assertSame([], $this->tool('stock_health', ['warehouse' => 'Рынок'])['rows']);
+    }
+
+    public function test_abc_xyz_classes(): void
+    {
+        DB::table('cat_products')->insert([['uuid' => self::A, 'name' => 'A'], ['uuid' => self::B, 'name' => 'B'], ['uuid' => self::C, 'name' => 'C']]);
+        foreach (['2026-12-01', '2026-12-08', '2026-12-15', '2026-12-22'] as $day) {
+            $this->sale($day, self::A, 10, 300, 100);
+        }
+        $this->sale('2026-12-01', self::B, 6, 250, 100);
+        $this->sale('2026-12-08', self::C, 1, 10, 40);
+        $this->sale('2026-12-29', self::A, 99, 0, 0); // incomplete fifth week
+
+        $args = ['date_from' => '2026-12-01', 'date_to' => '2026-12-29'];
+        $answer = $this->tool('abc_xyz', $args);
+        $this->assertSame(['A' => 'AX', 'B' => 'BZ', 'C' => 'CZ'], array_column($answer['rows'], 'class', 'product'));
+        $this->assertEquals(0, $answer['rows'][0]['variation']);
+        $this->assertEquals(1.732, $answer['rows'][1]['variation']);
+        $this->assertEquals(['products' => 1, 'revenue' => 10, 'profit' => -30], $answer['summary']['classes']['CZ']);
+        $this->assertSame(['B', 'C'], array_column($this->tool('abc_xyz', $args + ['class' => 'z'])['rows'], 'product'));
+        $this->assertSame('A', $this->tool('abc_xyz', ['date_from' => '2026-12-01', 'date_to' => '2026-12-10'])['rows'][0]['class']);
+    }
+
+    public function test_named_periods_and_what_they_are_compared_with(): void
+    {
+        $expected = [ // today is Wednesday, 23 December 2026
+            'today' => ['2026-12-23', '2026-12-23', '2026-12-16', '2026-12-16'],
+            'this_week' => ['2026-12-21', '2026-12-23', '2026-12-14', '2026-12-16'],
+            'last_week' => ['2026-12-14', '2026-12-20', '2026-12-07', '2026-12-13'],
+            'this_month' => ['2026-12-01', '2026-12-23', '2026-11-01', '2026-11-23'],
+            'last_month' => ['2026-11-01', '2026-11-30', '2026-10-01', '2026-10-31'],
+            'this_quarter' => ['2026-10-01', '2026-12-23', '2026-07-01', '2026-09-23'],
+            'last_quarter' => ['2026-07-01', '2026-09-30', '2026-04-01', '2026-06-30'],
+            'this_year' => ['2026-01-01', '2026-12-23', '2025-01-01', '2025-12-23'],
+            'last_30_days' => ['2026-11-23', '2026-12-22', '2026-10-24', '2026-11-22'],
+        ];
+        foreach ($expected as $name => $days) {
+            $s = $this->tool('compare_periods', ['period' => $name])['summary'];
+            $this->assertSame($days, [...array_values($s['current']), ...array_values($s['previous'])], $name);
+        }
+        $answer = $this->tool('sales_report', ['period' => 'last_month']);
+        $this->assertSame('2026-11-30', $answer['summary']['period']['date_to']);
+        $this->assertStringContainsString('Предложения', $answer['report_ending']);
+        $this->assertArrayNotHasKey('report_ending', $this->tool('list_tables'));
+    }
+
+    public function test_receipts_and_baskets(): void
+    {
+        DB::table('cat_products')->insert([['uuid' => self::A, 'name' => 'Чай'], ['uuid' => self::B, 'name' => 'Сахар'], ['uuid' => self::C, 'name' => 'Соль']]);
+        DB::table('cat_warehouses')->insert(['uuid' => self::A, 'name' => 'Центр']);
+        $receipt = function (int $n, string $date, array $lines, string $type = 'Продажа') {
+            $uuid = sprintf('%08d-0000-0000-0000-000000000000', $n);
+            DB::table('cat_receipts')->insert(['uuid' => $uuid, 'close_date' => $date, 'check_type' => $type, 'status' => 'Закрыт', 'warehouse_uuid' => self::A, 'amount' => array_sum(array_column($lines, 2))]);
+            foreach ($lines as $i => [$product, $quantity, $amount, $storno]) {
+                DB::table('cat_receipts_items')->insert(['parent_uuid' => $uuid, 'line_no' => $i + 1, 'product_uuid' => $product, 'quantity' => $quantity, 'amount' => $amount, 'storno' => $storno]);
+            }
+        };
+        $receipt(1, '2026-12-21 10:05:00', [[self::A, 1, 10, false], [self::B, 2, 10, false]]);
+        $receipt(2, '2026-12-21 10:30:00', [[self::A, 1, 10, false], [self::B, 1, 5, false], [self::C, 1, 3, true]]); // voided line
+        $receipt(3, '2026-12-22 18:00:00', [[self::A, 3, 30, false], [self::C, 1, 3, false], [self::C, -1, -3, false]]); // reversed line
+        $receipt(4, '2026-12-22 18:10:00', [[self::A, 1, 10, false]], 'Возврат');
+
+        $total = $this->tool('receipts_report', ['period' => 'this_month'])['rows'][0];
+        $this->assertEquals([3, 1, 1.67, 2.67], [$total['receipts'], $total['return_receipts'], $total['products_per_receipt'], $total['units_per_receipt']]);
+        $hours = $this->tool('receipts_report', ['period' => 'this_month', 'group_by' => 'warehouse_hour', 'warehouse' => 'центр'])['rows'];
+        $this->assertEqualsCanonicalizing([['Центр', 10, 2, 2], ['Центр', 18, 1, 1]], array_map(fn ($r) => [$r['warehouse'], (int) $r['hour'], $r['receipts'], $r['products_per_receipt']], $hours));
+        $this->assertSame(['Понедельник', 'Вторник'], array_column($this->tool('receipts_report', ['period' => 'this_month', 'group_by' => 'weekday'])['rows'], 'weekday'));
+
+        $answer = $this->tool('basket_report', ['period' => 'this_month']);
+        $this->assertSame(['Чай' => 3, 'Сахар' => 2], array_column($answer['rows'], 'receipts', 'product'));
+        $pairs = $this->tool('basket_report', ['period' => 'this_month', 'mode' => 'pairs', 'product' => 'сахар'])['rows'];
+        $this->assertCount(1, $pairs);
+        $this->assertEquals(['Сахар', 'Чай', 2, 100, 1], [$pairs[0]['product'], $pairs[0]['bought_with'], $pairs[0]['receipts_together'], $pairs[0]['percent_of_product_receipts'], $pairs[0]['lift']]);
+    }
+
+    public function test_supplier_report(): void
+    {
+        [$x, $y, $buyer] = ['aaaaaaaa-0000-0000-0000-000000000000', 'bbbbbbbb-0000-0000-0000-000000000000', 'cccccccc-0000-0000-0000-000000000000'];
+        DB::table('cat_counterparties')->insert([['uuid' => $x, 'name' => 'Икс'], ['uuid' => $y, 'name' => 'Игрек'], ['uuid' => $buyer, 'name' => 'Покупатель']]);
+        DB::table('cat_contracts')->insert([['uuid' => $x, 'owner_uuid' => $x, 'contract_type' => 'СПоставщиком'], ['uuid' => $y, 'owner_uuid' => $y, 'contract_type' => 'СПоставщиком'], ['uuid' => $buyer, 'owner_uuid' => $buyer, 'contract_type' => 'СПокупателем']]);
+        DB::table('cat_products')->insert([['uuid' => self::A, 'name' => 'Чай', 'main_supplier_uuid' => $y], ['uuid' => self::B, 'name' => 'Кофе', 'main_supplier_uuid' => null]]);
+        $buy = fn ($day, $contract, $quantity, $cost, $document = null) => DB::table('reg_purchases')->insert(['period' => $day, 'active' => true, 'product_uuid' => self::A, 'contract_uuid' => $contract, 'quantity' => $quantity, 'cost' => $cost, 'incoming_document_uuid' => $document]);
+        $buy('2026-11-05', $x, 10, 100);
+        $buy('2026-12-05', $x, 3, 40, self::C);
+        $buy('2026-12-06', $x, -1, -10);
+        $buy('2026-12-07', $y, 1, 15);
+        $buy('2026-12-07', $buyer, 5, 50);
+        $sell = fn ($product, $amount, $document) => DB::table('reg_sales')->insert(['period' => '2026-12-10', 'active' => true, 'product_uuid' => $product, 'quantity' => 1, 'amount' => $amount, 'cost' => 10, 'incoming_document_uuid' => $document]);
+        $sell(self::A, 30, self::C); // the document leads to the first supplier
+        $sell(self::A, 15, null);    // only the product card is left
+        $sell(self::B, 12, null);
+
+        $answer = $this->tool('supplier_report', ['period' => 'this_month']);
+        $rows = array_column($answer['rows'], null, 'supplier');
+        $this->assertSame(['Икс', 'Игрек', 'Поставщик не определён'], array_keys($rows));
+        $this->assertEquals([40, 100, 10, 33.33, 1, 30, 20, 0], array_values(array_intersect_key($rows['Икс'], array_flip(['purchased', 'purchased_before', 'returned', 'purchase_price_change_percent', 'products_dearer', 'revenue', 'profit', 'estimated_percent']))));
+        $this->assertEquals([5, 100], [$rows['Игрек']['profit'], $rows['Игрек']['estimated_percent']]);
+
+        $prices = $this->tool('supplier_report', ['period' => 'this_month', 'product' => 'чай'])['rows'];
+        $this->assertEquals([['Икс', 13.33, 0], ['Игрек', 15, 12.5]], array_map(fn ($r) => [$r['supplier'], $r['average_price'], $r['above_best_percent']], $prices));
+    }
+
+    public function test_catalog_and_price_reports(): void
+    {
+        [$retail, $second, $purchase] = ['aaaaaaaa-0000-0000-0000-000000000000', 'bbbbbbbb-0000-0000-0000-000000000000', 'cccccccc-0000-0000-0000-000000000000'];
+        $folder = 'dddddddd-0000-0000-0000-000000000000';
+        DB::table('cat_products')->insert([
+            ['uuid' => self::A, 'name' => 'Чай  чёрный', 'parent_uuid' => $folder, 'main_supplier_uuid' => $folder, 'is_archived' => false],
+            ['uuid' => self::B, 'name' => 'чай чёрный', 'parent_uuid' => null, 'main_supplier_uuid' => null, 'is_archived' => false],
+            ['uuid' => self::C, 'name' => 'Старый', 'parent_uuid' => null, 'main_supplier_uuid' => null, 'is_archived' => true],
+        ]);
+        foreach ([self::A, self::B] as $uuid) {
+            DB::table('reg_barcodes')->insert(['product_uuid' => $uuid, 'barcode' => '460', 'not_used' => false]);
+        }
+        DB::table('reg_stock_balances')->insert(['snapshot_date' => '2026-12-23', 'taken_at' => '2026-12-23', 'product_uuid' => self::C, 'quantity' => 4]);
+
+        $this->assertNull($this->tool('catalog_report')['summary']['problems']['no_barcode']); // barcodes are not loaded
+        SyncObject::query()->update(['history_done_at' => now()]);
+        $answer = $this->tool('catalog_report');
+        $this->assertEquals(['no_folder' => 1, 'no_supplier' => 1, 'no_barcode' => 0, 'no_price' => 2, 'duplicate_name' => 2, 'duplicate_barcode' => 2, 'archived_with_stock' => 1], $answer['summary']['problems']);
+        $this->assertSame('Старый', $answer['rows'][0]['product']);
+        $this->assertCount(1, $this->tool('catalog_report', ['problem' => 'no_supplier'])['rows']);
+
+        DB::table('cat_price_categories')->insert([['uuid' => $retail, 'name' => 'Розница'], ['uuid' => $second, 'name' => 'Рынок'], ['uuid' => $purchase, 'name' => 'Закупка']]);
+        DB::table('cat_stores')->insert(['uuid' => self::A, 'name' => 'Магазин', 'purchase_price_category_uuid' => $purchase]);
+        DB::table('cat_warehouses')->insert(['uuid' => self::A, 'name' => 'Центр']);
+        DB::table('reg_warehouse_price_categories')->insert([['period' => '2026-01-01', 'warehouse_uuid' => self::A, 'price_category_uuid' => $second], ['period' => '2026-02-01', 'warehouse_uuid' => self::A, 'price_category_uuid' => $retail]]);
+        $price = fn ($product, $category, $day, $value) => DB::table('reg_prices')->insert(['product_uuid' => $product, 'price_category_uuid' => $category, 'period' => $day, 'price' => $value, 'active' => true]);
+        $price(self::A, $retail, '2026-11-01', 20);
+        $price(self::A, $retail, '2026-12-01', 14);
+        $price(self::A, $retail, '2027-01-01', 99); // not in force yet
+        $price(self::A, $second, '2026-03-01', 15);
+        $price(self::A, $purchase, '2026-12-01', 1);
+        $price(self::B, $retail, '2026-12-01', 50);
+        DB::table('reg_purchases')->insert(['period' => '2026-12-01', 'active' => true, 'product_uuid' => self::A, 'quantity' => 2, 'cost' => 29]);
+
+        $rows = $this->tool('price_report', ['view' => 'below_cost'])['rows'];
+        $this->assertCount(1, $rows);
+        $this->assertEquals(['Розница', ['Центр'], 14, 20, 14.5, -3.45], [$rows[0]['price_category'], $rows[0]['warehouses'], $rows[0]['price'], $rows[0]['previous_price'], $rows[0]['unit_cost'], $rows[0]['markup_percent']]);
+        $stale = $this->tool('price_report', ['view' => 'stale']);
+        $this->assertSame(['low_markup', 'stale'], $stale['rows'][0]['problems']);
+        $this->assertSame(1, $stale['summary']['price_categories']['Розница']['no_cost']);
+        $different = $this->tool('price_report', ['view' => 'different_prices'])['rows'];
+        $this->assertCount(1, $different);
+        $this->assertEquals(7.14, $different[0]['difference_percent']);
     }
 
     public function test_free_sql_reads_only_the_warehouse(): void

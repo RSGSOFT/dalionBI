@@ -17,24 +17,25 @@
 }
 
 @layer components {
-    .btn { @apply inline-flex items-center justify-center gap-1.5 rounded-md border border-zinc-300 bg-white px-3 py-1.5 text-sm text-zinc-800 hover:bg-zinc-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-500 disabled:opacity-60; }
-    .btn-main { @apply border-brand bg-brand text-white hover:bg-brand-dark; }
-    .btn-link { @apply rounded px-1.5 py-1 text-sm text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900 focus-visible:outline-2 focus-visible:outline-zinc-500; }
+    .btn { @apply inline-flex items-center justify-center gap-1.5 rounded-md border border-zinc-300 bg-white px-3 py-1.5 text-sm font-medium text-zinc-800 shadow-xs hover:bg-zinc-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-500 disabled:opacity-60; }
+    .btn-main { @apply border-zinc-900 bg-zinc-900 text-white hover:bg-zinc-700; }
+    .btn-link { @apply rounded px-1.5 py-1 text-sm font-medium text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900 focus-visible:outline-2 focus-visible:outline-zinc-500; }
     .field { @apply w-full rounded-md border border-zinc-300 bg-white px-2.5 py-1.5 text-sm text-zinc-900 placeholder:text-zinc-500 focus:border-zinc-500 focus:outline-2 focus:outline-zinc-300; }
-    .label { @apply mb-1 block text-sm text-zinc-700; }
+    .label { @apply mb-1 block text-sm font-medium text-zinc-700; }
     .hint { @apply text-xs text-zinc-600; }
     .error { @apply mt-1 text-xs text-red-700; }
-    .panel { @apply rounded-lg border border-zinc-200 bg-white; }
+    .panel { @apply rounded-lg border border-zinc-200 bg-white shadow-xs; }
     .table { @apply w-full text-left text-sm; }
-    .table th { @apply border-b border-zinc-200 px-3 py-2 text-xs font-medium text-zinc-600 whitespace-nowrap; }
+    .table th { @apply border-b border-zinc-200 bg-zinc-50 px-3 py-2 text-xs font-medium text-zinc-600 whitespace-nowrap first:rounded-tl-lg last:rounded-tr-lg; }
     .table td { @apply border-b border-zinc-100 px-3 py-2 align-top; }
     .table tr:last-child td { @apply border-b-0; }
+    .table tbody tr:hover { @apply bg-zinc-50; }
     .num { @apply text-right tabular-nums whitespace-nowrap; }
     .note { @apply rounded-md border px-3 py-2 text-sm; }
     .note-ok { @apply border-emerald-200 bg-emerald-50 text-emerald-900; }
     .note-bad { @apply border-red-200 bg-red-50 text-red-900; }
     .note-warn { @apply border-amber-300 bg-amber-50 text-amber-950; }
-    .nav { @apply flex items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-sm text-zinc-700 hover:bg-zinc-200/60; }
-    .nav-on { @apply bg-zinc-200 font-medium text-zinc-950 hover:bg-zinc-200; }
+    .nav { @apply flex items-center gap-2.5 rounded-md px-2.5 py-1.5 text-sm text-zinc-300 hover:bg-white/5 hover:text-white focus-visible:outline-2 focus-visible:outline-zinc-400; }
+    .nav-on { @apply bg-white/10 font-medium text-white hover:bg-white/10; }
     .code { @apply block overflow-x-auto rounded-md bg-zinc-900 p-3 font-mono text-xs whitespace-pre text-zinc-100; }
 }

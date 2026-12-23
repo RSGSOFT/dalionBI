@@ -1,7 +1,7 @@
 @php $picked = $wholeGroup ? $found : count($selected); $ids = $objects->pluck('id')->all(); @endphp
 <div class="space-y-4" @if ($busy) wire:poll.5s @endif>
     <div class="flex flex-wrap items-end justify-between gap-3">
-        <div><h1 class="text-xl font-semibold break-all">{{ $prefix }}</h1><p class="text-sm text-zinc-600">Включено {{ $enabledCount }} из {{ $groupCount }}</p></div>
+        <div><h1 class="text-xl font-semibold break-all">{{ ['Catalog' => 'Справочники', 'Document' => 'Документы', 'AccumulationRegister' => 'Регистры накопления', 'InformationRegister' => 'Регистры сведений'][$prefix] ?? $prefix }}</h1><p class="text-sm text-zinc-600">Включено {{ $enabledCount }} из {{ $groupCount }}</p></div>
         <div class="flex flex-wrap gap-2">
             <input class="field w-64!" type="search" wire:model.live.debounce.300ms="search" placeholder="Название или таблица" aria-label="Поиск">
             <select class="field w-auto!" wire:model.live="filter" aria-label="Показать">
@@ -12,7 +12,7 @@
     <div aria-live="polite">@if ($message) <p class="note note-ok">{{ $message }}</p> @endif</div>
 
     @if ($picked)
-        <div class="panel sticky top-2 z-10 space-y-3 border-zinc-400 p-3">
+        <div class="panel sticky top-16 z-10 space-y-3 border-zinc-400 p-3">
             <div class="flex flex-wrap items-center gap-2">
                 <span class="mr-2 text-sm font-medium">Выбрано: {{ $picked }}</span>
                 @if (! $wholeGroup && $found > count($selected)) <button type="button" class="btn-link underline" wire:click="$set('wholeGroup', true)">Выбрать все найденные ({{ $found }})</button> @endif
@@ -84,8 +84,8 @@
     {{ $objects->links() }}
 
     @if ($current)
-        <div class="fixed inset-0 z-20 flex items-start justify-center overflow-y-auto bg-zinc-900/40 p-4" wire:click.self="$set('editing', null)" x-data @keydown.escape.window="$wire.set('editing', null)">
-            <form wire:submit="save" role="dialog" aria-modal="true" aria-labelledby="edit-title" class="panel my-8 w-full max-w-lg space-y-4 p-5" x-trap.noscroll="true">
+        <div class="fixed inset-0 z-50 flex justify-end bg-zinc-950/40" wire:click.self="$set('editing', null)" x-data @keydown.escape.window="$wire.set('editing', null)">
+            <form wire:submit="save" role="dialog" aria-modal="true" aria-labelledby="edit-title" class="h-full w-full max-w-lg space-y-4 overflow-y-auto bg-white p-6 shadow-xl" x-trap.noscroll="true">
                 <div><h2 id="edit-title" class="text-lg font-semibold break-all">{{ $current->name }}</h2><p class="hint">{{ $current->entity }}</p></div>
                 <x-schedule-fields :type="$scheduleType" />
                 @if ($current->byDate())

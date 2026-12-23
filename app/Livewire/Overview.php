@@ -5,24 +5,12 @@ namespace App\Livewire;
 use App\Models\AppSetting;
 use App\Models\SyncObject;
 use App\Models\SyncRun;
-use App\Services\Dalion\ODataException;
 use App\Services\Dalion\Registry;
 use Livewire\Component;
 
 class Overview extends Component
 {
     use EditsSchedule;
-
-    public function refreshObjects(Registry $registry): void
-    {
-        try {
-            $r = $registry->refresh();
-            session()->flash('ok', "Список получен из 1С: {$r['total']} объектов, новых {$r['new']}. Таблиц без опубликованного объекта: {$r['missing']}.");
-        } catch (ODataException $e) {
-            session()->flash('bad', $e->getMessage());
-        }
-        $this->redirectRoute('overview');
-    }
 
     public function sampleAll(): void
     {
@@ -50,7 +38,6 @@ class Overview extends Component
         return view('livewire.overview', [
             'schedulerAlive' => $seen && now()->diffInMinutes($seen, true) < 5,
             'seen' => $seen,
-            'refreshedAt' => AppSetting::get('objects_refreshed_at'),
             'enabled' => SyncObject::where('enabled', true)->count(),
             'total' => SyncObject::count(),
             'active' => SyncRun::with('object')->whereIn('status', ['queued', 'running'])->orderByDesc('status')->orderBy('id')->limit(8)->get(),

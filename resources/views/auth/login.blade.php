@@ -2,7 +2,7 @@
     <main class="flex min-h-screen items-center justify-center p-4">
         <form method="post" action="{{ route('login') }}" class="panel w-full max-w-sm space-y-4 p-6">
             @csrf
-            <h1 class="flex items-center gap-2 text-lg font-semibold"><span class="size-2.5 rounded-xs bg-brand"></span>DALION BI</h1>
+            <h1 class="flex items-center gap-2 text-lg font-semibold"><span class="grid size-7 place-items-center rounded-md bg-brand text-sm font-bold text-white" aria-hidden="true">D</span>DALION BI</h1>
             @unless ($ready)
                 <p class="note note-warn">Заполните ADMIN_LOGIN и ADMIN_PASSWORD в файле .env, затем обновите страницу.</p>
             @endunless

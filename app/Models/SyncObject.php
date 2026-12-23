@@ -4,10 +4,13 @@ namespace App\Models;
 
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Database\Eloquent\Relations\HasOne;
 use Illuminate\Support\Carbon;
 
 class SyncObject extends Model
 {
+    public const PROBLEM_STATES = ['stuck', 'failed', 'overdue', 'stopped'];
+
     protected $guarded = [];
 
     protected $casts = [
@@ -24,6 +27,26 @@ class SyncObject extends Model
     public function runs(): HasMany
     {
         return $this->hasMany(SyncRun::class);
+    }
+
+    /** Trial loads say nothing about the schedule. */
+    public function latestLoad(): HasOne
+    {
+        return $this->hasOne(SyncRun::class)->ofMany(['id' => 'max'], fn ($q) => $q->where('mode', '!=', 'sample'));
+    }
+
+    /** State of the scheduled job for the monitoring page. */
+    public function jobState(): string
+    {
+        $run = $this->latestLoad;
+
+        return match (true) {
+            // The worker gives up its lock after 20 silent minutes.
+            $run?->status === 'running' => ($run->heartbeat_at ?? $run->started_at ?? $run->created_at)->lt(now()->subMinutes(20)) ? 'stuck' : 'running',
+            $run?->status === 'queued' => 'queued',
+            $this->next_run_at !== null && $this->next_run_at->lt(now()->subMinutes(15)) => 'overdue',
+            default => $run->status ?? 'new',
+        };
     }
 
     /** Mapping from config/dalion_objects.php, or null when the object is kept as raw JSON. */
