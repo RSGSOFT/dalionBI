@@ -23,7 +23,9 @@ trait Filters
 
     private function historyStart(string $table): string
     {
-        return Carbon::parse(SyncObject::where('table_name', $table)->value('history_from') ?? config('dalion.history_from'))->toDateString();
+        $object = SyncObject::where('table_name', $table)->first();
+
+        return ($object?->loaded_from ?? $object?->historyStart() ?? SyncObject::defaultHistoryFrom())->toDateString();
     }
 
     /** Warns when a period starts before the first loaded day. */

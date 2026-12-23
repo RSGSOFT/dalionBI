@@ -12,7 +12,7 @@ return [
         'password' => (string) env('ADMIN_PASSWORD', ''),
     ],
 
-    'history_from' => env('DALION_HISTORY_FROM', now()->startOfYear()->toDateString()),
+    'history_from' => env('DALION_HISTORY_FROM', '2000-01-01'),
 
     // Starting set offered on the overview page.
     'recommended' => [

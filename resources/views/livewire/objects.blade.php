@@ -92,7 +92,7 @@
                 <div><h2 id="edit-title" class="text-lg font-semibold">{{ $current->label() }}</h2>@if ($current->about()) <p class="text-sm text-zinc-600">{{ $current->about() }}</p> @endif</div>
                 <x-schedule-fields :type="$scheduleType" />
                 @if ($current->byDate())
-                    <div><label class="label" for="historyFrom">Загрузить историю начиная с</label><input class="field" id="historyFrom" type="date" wire:model="historyFrom">@error('historyFrom') <p class="error" role="alert">{{ $message }}</p> @enderror<p class="hint mt-1">Если пусто, с {{ \Illuminate\Support\Carbon::parse(config('dalion.history_from'))->format('d.m.Y') }}. После изменения даты нажмите «Загрузить всю историю».</p></div>
+                    <div><label class="label" for="historyFrom">Загрузить историю начиная с</label><input class="field" id="historyFrom" type="date" wire:model="historyFrom">@error('historyFrom') <p class="error" role="alert">{{ $message }}</p> @enderror<p class="hint mt-1">Если пусто, с {{ \App\Models\SyncObject::defaultHistoryFrom()->format('d.m.Y') }}. После изменения даты нажмите «Загрузить всю историю».</p></div>
                 @endif
 
                 @php($open = $more || $errors->hasAny(['recentDays', 'pageSize', 'sliceDays']))

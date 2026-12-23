@@ -136,7 +136,7 @@ class Importer
         $this->run->update(['source_count' => ($this->run->source_count ?? 0) + ($expected ?? $skip)]);
 
         // Records are marked as missing only after a complete read of this range.
-        if ($expected !== null && $skip >= $expected && $expected > 0) {
+        if ($expected !== null && $skip >= $expected && ($expected > 0 || $this->run->mode === 'reload')) {
             $this->markMissing($from, $to);
         }
     }
@@ -149,10 +149,12 @@ class Importer
         $column = $this->map ? ($this->map['date'][1] ?? null) : 'row_date';
 
         $query->where(fn ($q) => $q->whereNull('load_id')->orWhere('load_id', '!=', $this->run->id))
-            ->whereNull('missing_since')
+            ->when($this->run->mode !== 'reload', fn ($q) => $q->whereNull('missing_since'))
             ->when($from, fn ($q) => $q->where($column, '>=', $from->toDateTimeString()))
-            ->when($to, fn ($q) => $q->where($column, '<', $to->toDateTimeString()))
-            ->update(['missing_since' => now()->toDateTimeString()]);
+            ->when($to, fn ($q) => $q->where($column, '<', $to->toDateTimeString()));
+
+        // A reload replaces the month, so records that 1C no longer has are deleted; their lines go with them.
+        $this->run->mode === 'reload' ? $query->delete() : $query->update(['missing_since' => now()->toDateTimeString()]);
     }
 
     /** Register movements: each range of days is read whole and replaced, so corrections are picked up. */
@@ -231,7 +233,7 @@ class Importer
         $recent = $this->run->mode === 'recent';
         $start = $recent
             ? today()->subDays(max(1, (int) $this->object->recent_days))
-            : Carbon::parse($this->object->history_from ?? config('dalion.history_from'))->startOfDay();
+            : $this->object->historyStart();
 
         $cursor = $this->run->cursor ?? [];
         if (! empty($cursor['done'])) {
@@ -244,9 +246,23 @@ class Importer
             return [[$start, null]];
         }
 
+        // The first range also covers the empty years before the first record, in one request.
+        $filled = $recent || ! empty($cursor['from']) ? $start : $this->firstDay($start);
+        if (! $filled) {
+            if ($this->run->mode === 'reload') {
+                throw new ODataException('1С не вернула ни одной записи. Прежние данные в хранилище не изменены.');
+            }
+
+            return [[$start, null]];
+        }
+
         $slices = [];
         while (true) {
-            $end = $days === null ? $start->copy()->addMonthNoOverflow()->startOfMonth() : $start->copy()->addDays($days);
+            $base = $start->max($filled);
+            $end = $days === null ? $base->copy()->addMonthNoOverflow()->startOfMonth() : $base->copy()->addDays($days);
+            if ($this->run->mode === 'reload') {
+                $end = $end->min($base->copy()->addMonthNoOverflow()->startOfMonth()); // finish one month before the next
+            }
             if ($end->gt(today())) {
                 $slices[] = [$start, null];
 
@@ -255,6 +271,19 @@ class Importer
             $slices[] = [$start, $end];
             $start = $end->copy();
         }
+    }
+
+    /** The first day that has records, or null when there are none. */
+    private function firstDay(Carbon $start): ?Carbon
+    {
+        $this->pulse('Поиск первой записи');
+        $period = $this->object->kind === 'period';
+        $field = $period ? 'Period' : $this->dateField();
+        $rows = $this->client->rows($this->object->entity.($period ? '_RecordType' : ''), [
+            '$filter' => $this->filter($field, $start, null), '$orderby' => $field, '$top' => 1,
+        ]);
+
+        return isset($rows[0][$field]) ? Carbon::parse($rows[0][$field])->startOfDay() : null;
     }
 
     private function filter(string $field, Carbon $from, ?Carbon $to): string
@@ -310,8 +339,11 @@ class Importer
             $changes['rows_count'] = $this->map
                 ? DB::table($this->map['table'])->count()
                 : DB::table('raw_records')->where('entity', $this->object->entity)->count();
-            if (in_array($this->run->mode, ['history', 'full', 'snapshot'], true)) {
+            if (in_array($this->run->mode, ['history', 'reload', 'full', 'snapshot'], true)) {
                 $changes['history_done_at'] = now();
+                if (in_array($this->run->mode, ['history', 'reload'], true)) {
+                    $changes['loaded_from'] = $this->object->historyStart()->toDateString();
+                }
             }
         }
         $this->object->update($changes);

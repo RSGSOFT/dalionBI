@@ -19,6 +19,7 @@ class SyncObject extends Model
         'published' => 'boolean',
         'enabled' => 'boolean',
         'history_from' => 'date',
+        'loaded_from' => 'date',
         'history_done_at' => 'datetime',
         'next_run_at' => 'datetime',
         'last_success_at' => 'datetime',
@@ -149,6 +150,33 @@ class SyncObject extends Model
                 : 'Каждые '.$this->interval_minutes.' мин',
             default => 'Ежедневно в '.$this->daily_at,
         };
+    }
+
+    /** First day to load for objects without their own date: from the settings page, else from .env. */
+    public static function defaultHistoryFrom(): Carbon
+    {
+        return Carbon::parse(AppSetting::get('history_from') ?? config('dalion.history_from'))->startOfDay();
+    }
+
+    public function historyStart(): Carbon
+    {
+        return $this->history_from?->copy()->startOfDay() ?? self::defaultHistoryFrom();
+    }
+
+    /** Load the whole history again, month by month. Data already loaded stays usable meanwhile. */
+    public function queueReload(): SyncRun
+    {
+        $mode = $this->history_done_at ? 'reload' : 'history';
+        // A long load that already runs may use the old date: it stops, and the new one follows it.
+        $this->runs()->where('status', 'running')->whereIn('mode', ['history', 'reload'])->update(['stop_requested' => true]);
+        $queued = $this->runs()->where('status', 'queued')->first();
+        if ($queued) {
+            $queued->update(['mode' => $mode, 'cursor' => null, 'rows_read' => 0, 'source_count' => null, 'started_at' => null, 'error' => null, 'attempts' => 0]);
+
+            return $queued;
+        }
+
+        return $this->runs()->create(['mode' => $mode, 'trigger' => 'manual', 'status' => 'queued']);
     }
 
     public function queueRun(string $trigger, ?string $mode = null): SyncRun

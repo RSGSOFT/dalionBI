@@ -20,7 +20,7 @@
         <section class="panel flex flex-wrap items-center justify-between gap-3 px-4 py-3">
             <div class="min-w-0 flex-1 basis-72">
                 <h2 class="font-medium">Данные для отчётов загружены не полностью</h2>
-                <p class="text-sm text-zinc-600">Осталось загрузить: {{ $missing }} из {{ count(\App\Models\SyncObject::reportObjects()) }}. Загрузятся все товары, склады и поставщики, а продажи, чеки, закупки и цены с {{ \Illuminate\Support\Carbon::parse(config('dalion.history_from'))->format('d.m.Y') }}. Первая загрузка может быть долгой и нагружает 1С, лучше запускать её вечером.</p>
+                <p class="text-sm text-zinc-600">Осталось загрузить: {{ $missing }} из {{ count(\App\Models\SyncObject::reportObjects()) }}. Загрузятся все товары, склады и поставщики, а продажи, чеки, закупки и цены с {{ \App\Models\SyncObject::defaultHistoryFrom()->format('d.m.Y') }}. Первая загрузка может быть долгой и нагружает 1С, лучше запускать её вечером.</p>
             </div>
             <button type="button" class="btn btn-main" wire:click="loadForReports" wire:loading.attr="disabled" wire:target="loadForReports">
                 <span wire:loading.remove wire:target="loadForReports">Загрузить полностью</span><span wire:loading wire:target="loadForReports">Подождите…</span>

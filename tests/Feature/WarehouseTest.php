@@ -132,10 +132,114 @@ class WarehouseTest extends TestCase
         $this->assertSame(11, (int) $run->fresh()->rows_read);
     }
 
+    /** Does the date filter of a request include this day? */
+    private function asksFor(string $url, string $day): bool
+    {
+        preg_match("/ ge datetime'([\d-]{10})/", $url, $from);
+        preg_match("/ lt datetime'([\d-]{10})/", $url, $to);
+
+        return ($from[1] ?? '') <= $day && $day < ($to[1] ?? '9999');
+    }
+
+    public function test_history_from_2000_does_not_ask_for_every_empty_week(): void
+    {
+        $this->object('AccumulationRegister_Продажи')->update(['history_from' => '2000-01-01', 'slice_days' => 7]);
+        $asked = [];
+        $this->fake(function ($url) use (&$asked) {
+            $asked[] = $url;
+            $rows = [];
+            foreach (['2026-12-05', '2026-12-22'] as $i => $day) {
+                if ($this->asksFor($url, $day)) {
+                    $rows[] = ['Period' => $day.'T10:00:00', 'Recorder' => self::C, 'LineNumber' => (string) $i, 'Active' => true, 'Сумма' => 10];
+                }
+            }
+
+            return $rows;
+        });
+        $this->assertSame('success', $this->load('AccumulationRegister_Продажи')->status);
+        $this->assertSame(2, DB::table('reg_sales')->count());
+        $this->assertCount(4, $asked); // the search and three ranges
+        $this->assertStringContainsString("ge datetime'2000-01-01T00:00:00' and Period lt datetime'2026-12-12", $asked[1]);
+    }
+
+    public function test_start_date_is_changed_in_settings_and_data_is_reloaded_by_month(): void
+    {
+        $page = Livewire::test(\App\Livewire\Settings::class)->assertSet('historyFrom', '2026-12-01');
+        $page->set('historyFrom', '1999-01-01')->call('saveDate')->assertHasErrors('historyFrom');
+        $page->set('historyFrom', '2027-01-01')->call('saveDate')->assertHasErrors('historyFrom');
+
+        $sales = $this->object('AccumulationRegister_Продажи');
+        $receipts = $this->object('Catalog_Чеки');
+        foreach ([$sales, $receipts, $this->object('Catalog_Склады')] as $o) {
+            $o->update(['enabled' => true, 'history_done_at' => now()]);
+        }
+        foreach (['2026-09-10', '2026-10-10', '2026-11-10'] as $day) { // September is before the new date
+            DB::table('reg_sales')->insert(['period' => $day, 'active' => true, 'amount' => 1]);
+        }
+        DB::table('cat_receipts')->insert([['uuid' => self::A, 'close_date' => '2026-10-05', 'load_id' => 0], ['uuid' => self::B, 'close_date' => '2026-11-05', 'load_id' => 0]]);
+        DB::table('cat_receipts_items')->insert(['parent_uuid' => self::B, 'line_no' => 1, 'amount' => 5]);
+
+        $page->set('historyFrom', '2026-10-01')->call('reload')->assertHasNoErrors()->assertSee('2 видов данных');
+        $this->assertSame(['reload', 'reload'], SyncRun::orderBy('id')->pluck('mode')->all());
+
+        $down = true;
+        $asked = [];
+        $this->fake(function ($url) use (&$down, &$asked) {
+            $receipts = str_contains($url, 'Catalog_Чеки');
+            $receipts || $asked[] = $url;
+            if ($down && ! $receipts && str_contains($url, "ge datetime'2026-11-01")) {
+                return Http::response('', 500);
+            }
+            $days = $receipts ? ['2026-10-05'] : ['2026-10-20', '2026-11-20'];
+            $rows = array_values(array_filter($days, fn ($d) => $this->asksFor($url, $d)));
+            if (str_contains($url, '$count')) {
+                return Http::response((string) count($rows));
+            }
+
+            return array_map(fn ($d) => $receipts ? ['Ref_Key' => self::A, 'ДатаЗакрытия' => $d.'T10:00:00', 'Сумма' => 7]
+                : ['Period' => $d.'T10:00:00', 'Recorder' => self::C, 'LineNumber' => '1', 'Active' => true, 'Сумма' => 100], $rows);
+        });
+        app(Worker::class)->work();
+
+        // 1C failed on November: October is new, November is untouched, September is kept.
+        $all = fn () => DB::table('reg_sales')->orderBy('period')->get()->map(fn ($r) => substr($r->period, 0, 10).' '.(int) $r->amount)->all();
+        $this->assertSame(['2026-09-10 1', '2026-10-20 100', '2026-11-10 1'], $all());
+        $this->assertSame('failed', $sales->runs()->value('status'));
+        $this->assertSame([self::A], DB::table('cat_receipts')->pluck('uuid')->all()); // the other one is gone from 1C
+        $this->assertSame(0, DB::table('cat_receipts_items')->count());
+
+        $down = false;
+        $sales->runs()->update(['status' => 'queued']);
+        app(Worker::class)->work();
+        $this->assertSame(['2026-09-10 1', '2026-10-20 100', '2026-11-20 100'], $all());
+        $this->assertSame('2026-10-01', $sales->fresh()->loaded_from->toDateString());
+        foreach ($asked as $url) { // no request crosses the end of a month, except the open last one
+            if (preg_match("/ge datetime'(\d{4}-\d\d)-\d\dT[\d:]+' and Period lt datetime'([\d-]{10})/", $url, $m)) {
+                $this->assertLessThanOrEqual(Carbon::parse($m[1].'-01')->addMonth()->toDateString(), $m[2]);
+            }
+        }
+
+        // A new date during a reload: the running one stops and a fresh one waits.
+        $run = $sales->queueReload();
+        $run->update(['status' => 'running', 'cursor' => ['from' => '2026-11-01']]);
+        $next = $sales->queueReload();
+        $this->assertTrue($run->fresh()->stop_requested);
+        $this->assertNotSame($run->id, $next->id);
+
+        // 1C suddenly returns nothing at all: nothing is deleted.
+        SyncRun::query()->update(['status' => 'stopped']);
+        $this->fake(fn ($url) => str_contains($url, '$count') ? Http::response('0') : []);
+        $sales->queueReload();
+        $receipts->queueReload();
+        app(Worker::class)->work();
+        $this->assertCount(3, $all());
+        $this->assertSame(1, DB::table('cat_receipts')->count());
+    }
+
     public function test_register_movements_are_replaced_not_doubled(): void
     {
         $sum = 100;
-        $this->fake(function ($url) use (&$sum) { return str_contains($url, "ge datetime'2026-12-22") ? [[
+        $this->fake(function ($url) use (&$sum) { return $this->asksFor($url, '2026-12-22') ? [[
             'Period' => '2026-12-22T10:00:00', 'Recorder' => self::C, 'Recorder_Type' => 'StandardODATA.Document_ОтчетКассовойСмены',
             'LineNumber' => '1', 'Active' => true, 'Сумма' => $sum, 'Количество' => 2, 'Себестоимость' => 60, 'Номенклатура_Key' => self::A, 'Склад_Key' => self::B,
         ]] : []; });

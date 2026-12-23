@@ -133,10 +133,7 @@ class Objects extends Component
     {
         abort_unless(in_array($mode, [null, 'sample', 'full', 'history'], true), 422);
         $object = $this->group()->findOrFail($id);
-        if ($mode === 'history') {
-            $object->update(['history_done_at' => null]);
-        }
-        $run = $object->queueRun('manual', $mode);
+        $run = $mode === 'history' ? $object->queueReload() : $object->queueRun('manual', $mode);
         $this->message = $run->wasRecentlyCreated || $run->wasChanged('mode') ? "{$object->label()}: в очереди" : "{$object->label()}: загрузка уже идёт или ждёт в очереди";
         $this->editing = null;
     }
