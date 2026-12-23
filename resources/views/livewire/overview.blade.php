@@ -51,4 +51,6 @@
             </table></div>
         </section>
     @endif
+
+    <livewire:warehouse-map />
 </div>

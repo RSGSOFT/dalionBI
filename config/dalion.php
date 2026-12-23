@@ -6,6 +6,13 @@ return [
     'password' => (string) env('DALION_ODATA_PASSWORD', ''),
     'timeout' => (int) env('DALION_ODATA_TIMEOUT', 60),
 
+    // Care for the 1C server: after each request the loader rests as long as 1C worked, at least pause_ms and
+    // at most 10 seconds (0 = no rest). Requests grow while answers are faster than fast_ms and shrink when
+    // they are slower than slow_ms.
+    'pause_ms' => (int) env('DALION_ODATA_PAUSE_MS', 300),
+    'fast_ms' => 2000,
+    'slow_ms' => 10000,
+
     // Panel administrator. An empty password blocks login.
     'admin' => [
         'login' => (string) env('ADMIN_LOGIN', ''),

@@ -9,6 +9,11 @@ use Illuminate\Support\Facades\Http;
 /** Read-only client: it only ever sends GET requests to 1C. */
 class ODataClient
 {
+    /** How long 1C worked on the last request. */
+    public int $lastMs = 0;
+
+    private float $restUntil = 0;
+
     /** @return string[] names of the published objects (atom:title) */
     public function objects(): array
     {
@@ -26,9 +31,10 @@ class ODataClient
         throw new ODataException('1С ответила, но это не список объектов OData. Проверьте адрес в .env.');
     }
 
-    public function rows(string $path, array $query = []): array
+    /** @param bool $repeatSlow false when the caller asks for less after a timeout instead of repeating */
+    public function rows(string $path, array $query = [], bool $repeatSlow = true): array
     {
-        $json = json_decode($this->get($path, ['$format' => 'json'] + $query), true, 512, JSON_BIGINT_AS_STRING);
+        $json = json_decode($this->get($path, ['$format' => 'json'] + $query, $repeatSlow), true, 512, JSON_BIGINT_AS_STRING);
 
         if (! is_array($json) || ! array_key_exists('value', $json)) {
             throw new ODataException("1С вернула неожиданный ответ для {$path}.");
@@ -53,7 +59,7 @@ class ODataClient
         return "datetime'".$date->format('Y-m-d\TH:i:s')."'";
     }
 
-    private function get(string $path, array $query): string
+    private function get(string $path, array $query, bool $repeatSlow = true): string
     {
         $base = config('dalion.url');
         if (! $base) {
@@ -71,21 +77,49 @@ class ODataClient
         $url = $base.'/'.$path.($pairs ? '?'.implode('&', $pairs) : '');
 
         for ($try = 1; ; $try++) {
+            $wait = (int) config('dalion.retry_ms', 2000) * $try;
+            $this->rest();
+            $started = microtime(true);
             try {
                 $response = Http::withBasicAuth(config('dalion.user'), config('dalion.password'))
                     ->withOptions(['allow_redirects' => false])
                     ->connectTimeout(15)
                     ->timeout(config('dalion.timeout'))
                     ->get($url);
+                $this->worked($started);
                 if ($response->status() < 500 || $try >= 3) {
                     return $this->body($response);
                 }
             } catch (ConnectionException $e) {
+                $this->worked($started);
+                // 1C may still be busy with the request that was given up, so it is repeated once, after a long wait.
+                if (str_contains($e->getMessage(), 'Operation timed out')) {
+                    if (! $repeatSlow || $try >= 2) {
+                        throw new ODataTimeout('1С не ответила за '.config('dalion.timeout').' секунд.');
+                    }
+                    $wait *= 15;
+                }
                 if ($try >= 3) {
                     throw new ODataException('Нет связи с сервером 1С: '.$this->reason($e->getMessage()));
                 }
             }
-            usleep((int) config('dalion.retry_ms', 2000) * 1000 * $try);
+            usleep($wait * 1000);
+        }
+    }
+
+    private function worked(float $started): void
+    {
+        $this->lastMs = (int) ((microtime(true) - $started) * 1000);
+        $pause = (int) config('dalion.pause_ms');
+        $this->restUntil = $pause ? microtime(true) + min(10000, max($pause, $this->lastMs)) / 1000 : 0;
+    }
+
+    /** Leaves 1C free for the shops between two requests. */
+    private function rest(): void
+    {
+        $left = $this->restUntil - microtime(true);
+        if ($left > 0) {
+            usleep((int) ($left * 1_000_000));
         }
     }
 

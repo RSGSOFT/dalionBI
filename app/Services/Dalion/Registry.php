@@ -98,7 +98,8 @@ class Registry
     private function create(string $entity, string $kind, ?string $title = null, ?string $table = null): SyncObject
     {
         [$prefix, $name] = array_pad(explode('_', $entity, 2), 2, '');
-        $daily = $prefix === 'Catalog' || in_array($kind, ['balance', 'full'], true);
+        // Data with dates is loaded often in small parts; what 1C can only give whole is loaded at night.
+        $daily = ($prefix === 'Catalog' && $entity !== 'Catalog_Чеки') || in_array($kind, ['balance', 'full'], true);
 
         return SyncObject::create([
             'entity' => $entity,
@@ -108,7 +109,8 @@ class Registry
             'table_name' => $table,
             'kind' => $kind,
             'schedule_type' => $daily ? 'daily' : 'interval',
-            'daily_at' => $entity === 'Catalog_Чеки' ? '06:00' : '02:00',
+            'interval_minutes' => 20,
+            'daily_at' => '02:00',
             'recent_days' => $entity === 'Catalog_Чеки' ? 7 : 30,
             'page_size' => $entity === 'Catalog_Чеки' ? 500 : 1000,
         ]);

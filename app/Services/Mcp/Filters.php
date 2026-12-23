@@ -36,6 +36,12 @@ trait Filters
         return substr($from, 0, 10) < $start ? "История загружена только с {$start}, а расчёту нужны данные с ".substr($from, 0, 10).'. Результат неполный.' : null;
     }
 
+    /** A column as text; MySQL knows only char here, and char in PostgreSQL adds spaces. */
+    private function text(string $column): string
+    {
+        return "cast({$column} as ".(in_array(DB::getDriverName(), ['mysql', 'mariadb'], true) ? 'char' : 'varchar').'(36))';
+    }
+
     private function onlyWarehouse($query, array $args): void
     {
         if (($args['warehouse'] ?? '') !== '') {

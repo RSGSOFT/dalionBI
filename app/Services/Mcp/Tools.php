@@ -81,7 +81,7 @@ class Tools
                 'stale_days' => ['type' => 'integer', 'description' => 'Default 180'],
             ] + $product + $limit, []],
             'find_products' => ['Find products by part of the name or by code.', ['search' => ['type' => 'string']] + $limit, ['search']],
-            'run_select' => ['Run one read-only SELECT over warehouse tables (cat_*, doc_*, reg_*). SQL dialect: '.DB::getDriverName().'. Check columns with describe_table first.', ['sql' => ['type' => 'string']] + $limit, ['sql']],
+            'run_select' => ['Run one read-only SELECT over warehouse tables (cat_*, doc_*, reg_*). SQL dialect: '.DB::getDriverName().'. Double quotes are for names, single quotes for text; no backslashes. Check columns with describe_table first.', ['sql' => ['type' => 'string']] + $limit, ['sql']],
         ];
 
         $tools = [];
@@ -197,7 +197,7 @@ class Tools
         $sale = "f.check_type = 'Продажа'";
         $return = "f.check_type = 'Возврат'";
 
-        return $this->fetch($query->selectRaw("sum(case when {$sale} then 1 else 0 end) as receipts, sum(case when {$sale} then f.amount else 0 end) as amount, sum(case when {$return} then 1 else 0 end) as return_receipts, sum(case when {$return} then abs(f.amount) else 0 end) as return_amount, count(distinct substr(cast(f.close_date as varchar(30)), 1, 10)) as days"), $by, 'amount', $limit, function ($r) use ($by, $inside) {
+        return $this->fetch($query->selectRaw("sum(case when {$sale} then 1 else 0 end) as receipts, sum(case when {$sale} then f.amount else 0 end) as amount, sum(case when {$return} then 1 else 0 end) as return_receipts, sum(case when {$return} then abs(f.amount) else 0 end) as return_amount, count(distinct substr({$this->text('f.close_date')}, 1, 10)) as days"), $by, 'amount', $limit, function ($r) use ($by, $inside) {
             [$positions, $units] = $inside[$this->groupKey($r)] ?? [0, 0];
             $r['average_receipt'] = $r['receipts'] > 0 ? round($r['amount'] / $r['receipts'], 2) : null;
             $r['products_per_receipt'] = $r['receipts'] > 0 ? round($positions / $r['receipts'], 2) : null;
@@ -281,7 +281,7 @@ class Tools
             throw new ToolException('group_by: '.implode(', ', $allowed));
         }
         $this->onlyWarehouse($query, $args);
-        $text = "cast({$date} as varchar(30))";
+        $text = $this->text((string) $date);
         $join = function (string $table, string $alias, string $column) use ($query) {
             $query->leftJoin("{$table} as {$alias}", "{$alias}.uuid", '=', "f.{$column}")
                 ->selectRaw("f.{$column} as {$alias}_uuid, max({$alias}.name) as {$alias}")->groupBy("f.{$column}");

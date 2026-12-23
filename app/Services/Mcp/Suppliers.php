@@ -36,8 +36,8 @@ class Suppliers
                     $oldPrice = $was['cost'] / $was['quantity'];
                     $now += $g['cost'];
                     $before += $g['quantity'] * $oldPrice;
-                    $dearer += $g['cost'] / $g['quantity'] > $oldPrice * 1.005 ? 1 : 0;
-                    $cheaper += $g['cost'] / $g['quantity'] < $oldPrice * 0.995 ? 1 : 0;
+                    $dearer += $oldPrice * 1.005 < $g['cost'] / $g['quantity'] ? 1 : 0;
+                    $cheaper += $oldPrice * 0.995 > $g['cost'] / $g['quantity'] ? 1 : 0;
                 }
             }
             $profit = $sold['revenue'] - $sold['cost'];
@@ -106,7 +106,7 @@ class Suppliers
     private function sales(array $args, string $from, string $to): array
     {
         // Text, because PostgreSQL has no max() for uuid.
-        $text = fn (string $column) => "cast({$column} as varchar(36))";
+        $text = $this->text(...);
         $register = DB::table('reg_purchases as r')->join('cat_contracts as c', 'c.uuid', '=', 'r.contract_uuid')
             ->whereNotNull('r.incoming_document_uuid')->where('r.quantity', '>', 0)
             ->where(fn ($q) => $q->whereNull('c.contract_type')->orWhere('c.contract_type', '!=', 'СПокупателем'))

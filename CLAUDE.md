@@ -73,7 +73,11 @@ if the field is a reference. Do not edit a migration that has already been run.
 
 - `kind` in the map: `ref` (paged by `Ref_Key`, upsert), `period` (register movements, each date range replaced
   whole), `full` (whole table replaced), `balance` (daily snapshot by `snapshot_date`).
-- Run modes: `sample`, `full`, `history`, `recent`, `snapshot`. `history_done_at` is empty until the first full
+- Run modes: `sample`, `full`, `history`, `reload`, `quick`, `recent`, `snapshot`. Dated objects run every 20 minutes:
+  `quick` reads from the day of the newest stored record (usually one day), and once a day after 02:00 `recent` reads the last `recent_days`.
+- `ODataClient` rests after each request, and `Importer` grows or shrinks requests by answer time (`pause_ms`,
+  `fast_ms`, `slow_ms` in `config/dalion.php`). Do not add parallel requests to 1C.
+- The first load: `history_done_at` is empty until the first full
   load; until then a table may hold only the 100-record sample.
 - `dalion:work` does all loading. A lock in `app_settings` allows one worker at a time. Each run saves a cursor and
   continues from it after a failure.

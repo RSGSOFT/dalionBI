@@ -12,6 +12,10 @@ class Importer
 {
     public const SAMPLE = 100;
 
+    private const FIRST_PAGE = 250;
+
+    private const SMALLEST_PAGE = 50;
+
     private SyncRun $run;
 
     private SyncObject $object;
@@ -19,6 +23,12 @@ class Importer
     private ?array $map;
 
     private Writer $writer;
+
+    /** Days asked for in one request; changes with the speed of 1C. */
+    private int $days = 1;
+
+    /** The last range was too large: split it instead of moving on. */
+    private bool $again = false;
 
     /** @var callable|null */
     public $onProgress = null;
@@ -112,17 +122,30 @@ class Importer
     {
         $entity = $this->object->entity;
         $filter = $field ? $this->filter($field, $from, $to) : null;
-        $size = max(1, (int) $this->object->page_size);
+        $most = max(1, (int) $this->object->page_size);
+        $size = min(self::FIRST_PAGE, $most);
         $cursor = $this->run->cursor ?? [];
         $resumed = ($cursor['skip'] ?? 0) > 0 && ($cursor['from'] ?? null) === $from?->toDateString();
         $skip = $resumed ? (int) $cursor['skip'] : 0;
         $expected = $this->client->count($entity, $filter);
 
         do {
+            $rows = null; // stays null when the request is repeated with a smaller page
             $this->pulse($this->label($from, $to, $skip, $expected));
-            $rows = $this->client->rows($entity, array_filter([
-                '$filter' => $filter, '$orderby' => 'Ref_Key', '$top' => $size, '$skip' => $skip ?: null,
-            ]));
+            $asked = $size;
+            try {
+                $rows = $this->client->rows($entity, array_filter([
+                    '$filter' => $filter, '$orderby' => 'Ref_Key', '$top' => $asked, '$skip' => $skip ?: null,
+                ]), $asked <= self::SMALLEST_PAGE);
+            } catch (ODataTimeout $e) {
+                if ($asked <= self::SMALLEST_PAGE) {
+                    throw $e;
+                }
+                $size = max(self::SMALLEST_PAGE, intdiv($asked, 2));
+
+                continue;
+            }
+            $size = $this->adjust($asked, min(self::SMALLEST_PAGE, $most), $most);
             if ($rows) {
                 $this->map
                     ? $this->writer->saveRefs($this->map, $rows, $this->run->id)
@@ -131,7 +154,7 @@ class Importer
             $skip += count($rows);
             $this->run->increment('rows_read', count($rows));
             $this->saveCursor(['from' => $from?->toDateString(), 'skip' => $skip]);
-        } while (count($rows) === $size);
+        } while ($rows === null || count($rows) === $asked);
 
         $this->run->update(['source_count' => ($this->run->source_count ?? 0) + ($expected ?? $skip)]);
 
@@ -139,6 +162,16 @@ class Importer
         if ($expected !== null && $skip >= $expected && ($expected > 0 || $this->run->mode === 'reload')) {
             $this->markMissing($from, $to);
         }
+    }
+
+    /** Next request size: twice as large after a fast answer, half after a slow one. */
+    private function adjust(int $size, int $least, int $most): int
+    {
+        return match (true) {
+            $this->client->lastMs >= config('dalion.slow_ms') => max($least, intdiv($size, 2)),
+            $this->client->lastMs < config('dalion.fast_ms') => min($most, $size * 2),
+            default => $size,
+        };
     }
 
     private function markMissing(?Carbon $from, ?Carbon $to): void
@@ -163,9 +196,22 @@ class Importer
         if ($this->run->mode === 'history' && ! $this->run->cursor && $this->map && ! $this->object->history_done_at) {
             DB::table($this->map['table'])->delete(); // leftovers of a trial load
         }
-        foreach ($this->slices(max(1, (int) $this->object->slice_days)) as [$from, $to]) {
+        $most = max(1, (int) $this->object->slice_days);
+        $this->days = 1;
+        foreach ($this->slices($most) as [$from, $to]) {
             $this->pulse($this->label($from, $to));
-            $rows = $this->client->rows($this->object->entity.'_RecordType', ['$filter' => $this->filter('Period', $from, $to)]);
+            try {
+                $rows = $this->client->rows($this->object->entity.'_RecordType', ['$filter' => $this->filter('Period', $from, $to)], $this->days === 1);
+            } catch (ODataTimeout $e) {
+                if ($this->days === 1) {
+                    throw $e;
+                }
+                $this->days = intdiv($this->days, 2);
+                $this->again = true;
+
+                continue;
+            }
+            $this->days = $this->adjust($this->days, 1, $most);
 
             if ($this->map) {
                 $this->writer->replace($this->map['table'], fn ($q) => $this->inRange($q, 'period', $from, $to), $this->typed($rows));
@@ -227,23 +273,31 @@ class Importer
         }
     }
 
-    /** Date ranges still to load; the last one has no upper limit, so future dates are included. */
-    private function slices(?int $days): array
+    /**
+     * Date ranges still to load; the last one has no upper limit, so future dates are included.
+     * Without $days a range is a month, otherwise $this->days, which may change between ranges.
+     */
+    private function slices(?int $days): iterable
     {
-        $recent = $this->run->mode === 'recent';
-        $start = $recent
-            ? today()->subDays(max(1, (int) $this->object->recent_days))
-            : $this->object->historyStart();
+        $recent = in_array($this->run->mode, ['recent', 'quick'], true);
+        $start = match ($this->run->mode) {
+            'quick' => $this->sinceLastSuccess($this->newestDay()),
+            'recent' => $this->sinceLastSuccess(today()->subDays(max(1, (int) $this->object->recent_days))),
+            default => $this->object->historyStart(),
+        };
+        $this->again = false;
 
         $cursor = $this->run->cursor ?? [];
         if (! empty($cursor['done'])) {
-            return [];
+            return;
         }
         if (! empty($cursor['from'])) {
             $start = Carbon::parse($cursor['from'])->startOfDay();
         }
         if ($recent && $days === null) {
-            return [[$start, null]];
+            yield [$start, null];
+
+            return;
         }
 
         // The first range also covers the empty years before the first record, in one request.
@@ -253,24 +307,45 @@ class Importer
                 throw new ODataException('1С не вернула ни одной записи. Прежние данные в хранилище не изменены.');
             }
 
-            return [[$start, null]];
+            yield [$start, null];
+
+            return;
         }
 
-        $slices = [];
         while (true) {
             $base = $start->max($filled);
-            $end = $days === null ? $base->copy()->addMonthNoOverflow()->startOfMonth() : $base->copy()->addDays($days);
+            $end = $days === null ? $base->copy()->addMonthNoOverflow()->startOfMonth() : $base->copy()->addDays($this->days);
             if ($this->run->mode === 'reload') {
                 $end = $end->min($base->copy()->addMonthNoOverflow()->startOfMonth()); // finish one month before the next
             }
-            if ($end->gt(today())) {
-                $slices[] = [$start, null];
-
-                return $slices;
+            $last = $end->gt(today());
+            yield [$start, $last ? null : $end];
+            if ($this->again) {
+                $this->again = false;
+            } elseif ($last) {
+                return;
+            } else {
+                $start = $end->copy();
             }
-            $slices[] = [$start, $end];
-            $start = $end->copy();
         }
+    }
+
+    /** Goes back further when loads did not work for a while, so no day is left out. */
+    private function sinceLastSuccess(Carbon $start): Carbon
+    {
+        $last = $this->object->last_success_at?->copy()->startOfDay();
+
+        return $last ? $start->min($last) : $start;
+    }
+
+    /** The day of the newest stored record; dates in the future do not count. */
+    private function newestDay(): Carbon
+    {
+        $query = $this->map ? DB::table($this->map['table']) : DB::table('raw_records')->where('entity', $this->object->entity);
+        $column = $this->map ? $this->map['date'][1] : 'row_date';
+        $newest = $query->where($column, '<', today()->addDay()->toDateTimeString())->max($column);
+
+        return $newest ? Carbon::parse($newest)->startOfDay() : today()->subDay();
     }
 
     /** The first day that has records, or null when there are none. */
@@ -336,9 +411,11 @@ class Importer
         $changes = ['last_status' => $status, 'last_error' => $error];
         if ($status === 'success') {
             $changes['last_success_at'] = now();
-            $changes['rows_count'] = $this->map
-                ? DB::table($this->map['table'])->count()
-                : DB::table('raw_records')->where('entity', $this->object->entity)->count();
+            if ($this->run->mode !== 'quick') { // counting millions of rows every 20 minutes is not worth it
+                $changes['rows_count'] = $this->map
+                    ? DB::table($this->map['table'])->count()
+                    : DB::table('raw_records')->where('entity', $this->object->entity)->count();
+            }
             if (in_array($this->run->mode, ['history', 'reload', 'full', 'snapshot'], true)) {
                 $changes['history_done_at'] = now();
                 if (in_array($this->run->mode, ['history', 'reload'], true)) {

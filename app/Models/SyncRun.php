@@ -29,6 +29,6 @@ class SyncRun extends Model
 
     public function modeLabel(): string
     {
-        return ['full' => 'Полная', 'history' => 'История', 'reload' => 'Перезагрузка по месяцам', 'recent' => 'Последние дни', 'snapshot' => 'Снимок', 'sample' => 'Проба 100'][$this->mode] ?? $this->mode;
+        return ['full' => 'Полная', 'history' => 'История', 'reload' => 'Перезагрузка по месяцам', 'quick' => 'Свежие данные', 'recent' => 'Проверка последних дней', 'snapshot' => 'Снимок', 'sample' => 'Проба 100'][$this->mode] ?? $this->mode;
     }
 }

@@ -6,16 +6,24 @@ use App\Http\Middleware\AdminOnly;
 use App\Livewire\McpAccess;
 use App\Livewire\Monitoring;
 use App\Livewire\Objects;
+use App\Livewire\Overview;
 use App\Livewire\Schedule;
+use App\Livewire\Settings;
+use App\Livewire\WarehouseMap;
 use App\Models\AppSetting;
 use App\Models\Dalion\Catalog\Receipt;
 use App\Models\SyncObject;
 use App\Models\SyncRun;
+use App\Services\Dalion\ODataClient;
 use App\Services\Dalion\Registry;
 use App\Services\Dalion\Worker;
 use App\Services\Mcp\Server;
+use App\Services\Mcp\SqlGuard;
+use App\Services\Mcp\ToolException;
 use App\Services\Mcp\Tools;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\Client\ConnectionException;
+use Illuminate\Http\Client\Factory;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
@@ -35,7 +43,7 @@ class WarehouseTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
-        config(['dalion.url' => 'http://1c.test/odata', 'dalion.user' => 'u', 'dalion.password' => 'p', 'dalion.retry_ms' => 0,
+        config(['dalion.url' => 'http://1c.test/odata', 'dalion.user' => 'u', 'dalion.password' => 'p', 'dalion.retry_ms' => 0, 'dalion.pause_ms' => 0,
             'dalion.admin' => ['login' => 'admin', 'password' => 'secret'], 'dalion.history_from' => '2026-12-01']);
         Carbon::setTestNow('2026-12-23 12:00:00');
         app(Registry::class)->seed();
@@ -57,7 +65,7 @@ class WarehouseTest extends TestCase
     /** Answers with rows for the matching part of a URL. */
     private function fake(callable $answer): void
     {
-        Http::swap(new \Illuminate\Http\Client\Factory);
+        Http::swap(new Factory);
         Http::fake(function ($request) use ($answer) {
             $result = $answer(rawurldecode($request->url()));
 
@@ -158,13 +166,13 @@ class WarehouseTest extends TestCase
         });
         $this->assertSame('success', $this->load('AccumulationRegister_Продажи')->status);
         $this->assertSame(2, DB::table('reg_sales')->count());
-        $this->assertCount(4, $asked); // the search and three ranges
-        $this->assertStringContainsString("ge datetime'2000-01-01T00:00:00' and Period lt datetime'2026-12-12", $asked[1]);
+        $this->assertCount(6, $asked); // the search and ranges of 1, 2, 4 and 7 days, then the rest
+        $this->assertStringContainsString("ge datetime'2000-01-01T00:00:00' and Period lt datetime'2026-12-06", $asked[1]);
     }
 
     public function test_start_date_is_changed_in_settings_and_data_is_reloaded_by_month(): void
     {
-        $page = Livewire::test(\App\Livewire\Settings::class)->assertSet('historyFrom', '2026-12-01');
+        $page = Livewire::test(Settings::class)->assertSet('historyFrom', '2026-12-01');
         $page->set('historyFrom', '1999-01-01')->call('saveDate')->assertHasErrors('historyFrom');
         $page->set('historyFrom', '2027-01-01')->call('saveDate')->assertHasErrors('historyFrom');
 
@@ -239,10 +247,12 @@ class WarehouseTest extends TestCase
     public function test_register_movements_are_replaced_not_doubled(): void
     {
         $sum = 100;
-        $this->fake(function ($url) use (&$sum) { return $this->asksFor($url, '2026-12-22') ? [[
-            'Period' => '2026-12-22T10:00:00', 'Recorder' => self::C, 'Recorder_Type' => 'StandardODATA.Document_ОтчетКассовойСмены',
-            'LineNumber' => '1', 'Active' => true, 'Сумма' => $sum, 'Количество' => 2, 'Себестоимость' => 60, 'Номенклатура_Key' => self::A, 'Склад_Key' => self::B,
-        ]] : []; });
+        $this->fake(function ($url) use (&$sum) {
+            return $this->asksFor($url, '2026-12-22') ? [[
+                'Period' => '2026-12-22T10:00:00', 'Recorder' => self::C, 'Recorder_Type' => 'StandardODATA.Document_ОтчетКассовойСмены',
+                'LineNumber' => '1', 'Active' => true, 'Сумма' => $sum, 'Количество' => 2, 'Себестоимость' => 60, 'Номенклатура_Key' => self::A, 'Склад_Key' => self::B,
+            ]] : [];
+        });
         $this->object('AccumulationRegister_Продажи')->update(['slice_days' => 7]);
         $this->load('AccumulationRegister_Продажи');
         $sum = 150;
@@ -324,6 +334,174 @@ class WarehouseTest extends TestCase
         $this->assertSame('2026-12-24 02:00', $this->object('Catalog_Фирмы')->next_run_at->format('Y-m-d H:i'));
     }
 
+    public function test_frequent_loads_are_light_and_a_deeper_check_runs_once_a_day(): void
+    {
+        $sales = $this->object('AccumulationRegister_Продажи');
+        $this->assertSame(['interval', 20, 'daily'], [$sales->schedule_type, (int) $sales->interval_minutes, $this->object('Catalog_Номенклатура')->schedule_type]);
+        $this->assertSame('interval', $this->object('Catalog_Чеки')->schedule_type);
+
+        $sales->update(['enabled' => true, 'history_done_at' => now()->subDays(9), 'next_run_at' => now()]);
+        $asked = [];
+        $this->fake(function ($url) use (&$asked) {
+            $asked[] = $url;
+
+            return [];
+        });
+        $modes = [];
+        foreach (['12:00', '12:10', '12:20', '12:40'] as $time) {
+            Carbon::setTestNow("2026-12-23 {$time}:00");
+            app(Worker::class)->work();
+            $modes[] = $sales->runs()->orderByDesc('id')->value('mode');
+        }
+        $this->assertSame(['recent', 'recent', 'quick', 'quick'], $modes);
+        $this->assertSame(3, SyncRun::count());
+        $this->assertStringContainsString("ge datetime'2026-12-22T00:00:00'", $asked[count($asked) - 2]);
+        $this->assertStringEndsWith("ge datetime'2026-12-23T00:00:00'", $asked[count($asked) - 1]);
+
+        Carbon::setTestNow('2026-12-24 01:50:00');
+        app(Worker::class)->work();
+        $this->assertSame('quick', $sales->runs()->orderByDesc('id')->value('mode'));
+        Carbon::setTestNow('2026-12-24 02:10:00');
+        app(Worker::class)->work();
+        $this->assertSame('recent', $sales->runs()->orderByDesc('id')->value('mode'));
+
+        Carbon::setTestNow('2026-12-29 12:00:00');
+        $sales->update(['next_run_at' => null]);
+        app(Worker::class)->work();
+        $this->assertSame(['recent', 'recent'], SyncRun::orderBy('id')->pluck('mode')->all()); // old light loads leave the log
+    }
+
+    public function test_frequent_loads_start_from_the_newest_stored_day(): void
+    {
+        DB::table('cat_receipts')->insert(['uuid' => self::A, 'close_date' => '2026-12-23 09:00:00']);
+        DB::table('doc_purchase_invoices')->insert([['uuid' => self::A, 'date' => '2026-12-20 18:00:00'], ['uuid' => self::B, 'date' => '2027-03-01 00:00:00']]);
+        DB::table('reg_sales')->insert(['period' => '2026-12-22 10:00:00', 'active' => true]);
+        $asked = [];
+        $this->fake(function ($url) use (&$asked) {
+            $asked[] = $url;
+
+            return str_contains($url, '$count') ? Http::response('0') : [];
+        });
+        $first = function (string $entity, string $mode) use (&$asked) {
+            $asked = [];
+            $this->assertSame('success', $this->load($entity, $mode)->status);
+            preg_match("/ge datetime'([\d-]{10})/", $asked[0], $m);
+
+            return $m[1];
+        };
+        $this->assertSame('2026-12-23', $first('Catalog_Чеки', 'quick'));
+        $this->assertCount(2, $asked); // the count and one page
+        $this->assertSame('2026-12-20', $first('Document_ПриходнаяНакладная', 'quick')); // the future date is ignored
+        $this->assertSame('2026-12-22', $first('AccumulationRegister_Продажи', 'quick'));
+
+        // Nothing was loaded for three weeks: both kinds of load go back to the last success.
+        $this->object('Catalog_Чеки')->update(['last_success_at' => '2026-12-02 15:00:00']);
+        $this->assertSame('2026-12-02', $first('Catalog_Чеки', 'recent'));
+        $this->object('Catalog_Чеки')->update(['last_success_at' => '2026-12-02 15:00:00']);
+        $this->assertSame('2026-12-02', $first('Catalog_Чеки', 'quick'));
+    }
+
+    public function test_requests_become_smaller_when_1c_is_slow(): void
+    {
+        $slow = fn () => throw new ConnectionException('cURL error 28: Operation timed out after 60000 milliseconds');
+        $tops = [];
+        $this->fake(function ($url) use (&$tops, $slow) {
+            if (str_contains($url, '$count')) {
+                return Http::response('130');
+            }
+            preg_match('/top=(\d+)(?:.*skip=(\d+))?/', $url, $m);
+            $tops[] = (int) $m[1];
+            $skip = (int) ($m[2] ?? 0);
+
+            return $m[1] > 70 ? $slow() : array_map(fn ($i) => ['Ref_Key' => sprintf('00000000-0000-0000-0000-%012d', $i), 'Description' => "Ф{$i}"],
+                $skip < 130 ? range($skip + 1, min(130, $skip + $m[1])) : []);
+        });
+        config(['dalion.fast_ms' => 0]); // never faster, so it does not grow back
+        $this->assertSame('success', $this->load('Catalog_Фирмы')->status);
+        $this->assertSame([250, 125, 62, 62, 62], $tops);
+        $this->assertSame(130, DB::table('cat_companies')->count());
+
+        // Registers: no day is lost or read twice when a range is split.
+        config(['dalion.fast_ms' => 2000]);
+        $this->fake(function ($url) use ($slow) {
+            preg_match("/ge datetime'([\d-]{10}).*?(?:lt datetime'([\d-]{10})|$)/", $url, $m);
+            $days = array_filter(range(1, 23), fn ($d) => $this->asksFor($url, sprintf('2026-12-%02d', $d)));
+
+            return str_contains($url, 'orderby') ? [['Period' => '2026-12-01T10:00:00']] : (count($days) > 2 ? $slow() : array_values(array_map(fn ($d) => ['Period' => sprintf('2026-12-%02dT10:00:00', $d),
+                'Recorder' => self::C, 'LineNumber' => '1', 'Active' => true, 'Сумма' => 1], $days)));
+        });
+        $run = $this->load('AccumulationRegister_Продажи');
+        $this->assertSame(['success', 23], [$run->status, (int) $run->rows_read]);
+        $this->assertSame(23, DB::table('reg_sales')->distinct()->count('period'));
+
+        // Slow but successful answers make the next request smaller too.
+        config(['dalion.slow_ms' => 0, 'dalion.fast_ms' => -1]);
+        $asked = [];
+        $this->fake(function ($url) use (&$asked) {
+            $asked[] = $url;
+
+            return str_contains($url, '$count') ? Http::response('0') : [];
+        });
+        $this->load('AccumulationRegister_Продажи', 'recent');
+        $this->assertCount(31, $asked); // one day at a time
+    }
+
+    public function test_client_rests_between_requests(): void
+    {
+        config(['dalion.pause_ms' => 60]);
+        $this->fake(fn () => []);
+        $client = app(ODataClient::class);
+        $started = microtime(true);
+        $client->rows('Catalog_Фирмы');
+        $client->rows('Catalog_Фирмы');
+        $client->rows('Catalog_Фирмы');
+        $this->assertGreaterThan(0.11, microtime(true) - $started);
+    }
+
+    public function test_failed_first_load_continues_later_and_waits_longer_each_time(): void
+    {
+        $sales = $this->object('AccumulationRegister_Продажи');
+        $sales->update(['enabled' => true, 'next_run_at' => now()]);
+        $down = true;
+        $this->fake(function ($url) use (&$down) {
+            if (str_contains($url, 'orderby')) {
+                return [['Period' => '2026-12-01T10:00:00']];
+            }
+
+            return $down && $this->asksFor($url, '2026-12-10') ? Http::response('', 500)
+                : ($this->asksFor($url, '2026-12-01') ? [['Period' => '2026-12-01T10:00:00', 'Recorder' => self::C, 'LineNumber' => '1', 'Active' => true, 'Сумма' => 1]] : []);
+        });
+        foreach ([20, 40, 80] as $minutes) {
+            app(Worker::class)->work();
+            $this->assertSame($minutes, (int) round(now()->diffInMinutes($sales->fresh()->next_run_at, true)));
+            Carbon::setTestNow($sales->fresh()->next_run_at);
+        }
+        $down = false;
+        app(Worker::class)->work();
+        $this->assertSame(1, SyncRun::count());
+        $this->assertSame('success', $sales->runs()->value('status'));
+        $this->assertSame(1, DB::table('reg_sales')->count()); // what was loaded before the failure is kept
+
+        // Stopped by the user: the schedule does not start it again.
+        $sales->update(['history_done_at' => null, 'next_run_at' => now()]);
+        $sales->runs()->update(['status' => 'stopped']);
+        app(Worker::class)->work();
+        $this->assertSame('stopped', $sales->runs()->value('status'));
+        $this->assertTrue($sales->fresh()->next_run_at->isFuture());
+    }
+
+    public function test_old_default_schedule_becomes_20_minutes(): void
+    {
+        $this->object('AccumulationRegister_Продажи')->update(['enabled' => true, 'interval_minutes' => 120, 'next_run_at' => now()->addHours(2)]);
+        $this->object('AccumulationRegister_Закупки')->update(['interval_minutes' => 45]);
+        $this->object('Catalog_Чеки')->update(['schedule_type' => 'daily', 'daily_at' => '06:00', 'interval_minutes' => 120]);
+        (require database_path('migrations/2026_12_23_210000_sync_every_20_minutes.php'))->up();
+
+        $this->assertSame(['interval', 20], [$this->object('Catalog_Чеки')->schedule_type, (int) $this->object('Catalog_Чеки')->interval_minutes]);
+        $this->assertSame(45, (int) $this->object('AccumulationRegister_Закупки')->interval_minutes); // chosen by the user
+        $this->assertSame('12:20', $this->object('AccumulationRegister_Продажи')->next_run_at->format('H:i'));
+    }
+
     public function test_second_worker_waits(): void
     {
         AppSetting::set('worker_lock', 'other|'.now()->addMinutes(5)->timestamp);
@@ -372,7 +550,7 @@ class WarehouseTest extends TestCase
 
         $id = $this->object('Catalog_Чеки')->id;
         Livewire::test(Objects::class, ['topic' => 'sales'])
-            ->call('edit', $id)->set('dailyAt', '99:00')->call('save')->assertHasErrors('dailyAt')
+            ->call('edit', $id)->set('scheduleType', 'daily')->set('dailyAt', '99:00')->call('save')->assertHasErrors('dailyAt')
             ->set('dailyAt', '7:15')->call('save')->assertHasNoErrors();
         $this->assertSame('07:15', $this->object('Catalog_Чеки')->daily_at);
 
@@ -412,7 +590,7 @@ class WarehouseTest extends TestCase
         $busy = $this->object('Catalog_Склады')->queueRun('manual', 'sample');
         $busy->update(['status' => 'running']);
 
-        Livewire::test(\App\Livewire\Overview::class)->assertSee('Загрузить полностью')->call('loadForReports');
+        Livewire::test(Overview::class)->assertSee('Загрузить полностью')->call('loadForReports');
         $this->assertSame('history', $waiting->fresh()->mode);
         $this->assertSame('sample', $busy->fresh()->mode); // a load that already runs is left alone
         $this->assertSame('full', $this->object('Catalog_Номенклатура')->runs()->value('mode'));
@@ -420,7 +598,27 @@ class WarehouseTest extends TestCase
         $this->assertSame(count(SyncObject::reportObjects()), SyncObject::where('enabled', true)->count());
 
         SyncObject::query()->update(['history_done_at' => now()]);
-        Livewire::test(\App\Livewire\Overview::class)->assertDontSee('Загрузить полностью');
+        Livewire::test(Overview::class)->assertDontSee('Загрузить полностью');
+    }
+
+    public function test_warehouse_map(): void
+    {
+        DB::table('cat_products')->insert([['uuid' => self::A, 'name' => 'A'], ['uuid' => self::B, 'name' => 'B']]);
+        DB::table('cat_receipts')->insert(['uuid' => self::A]);
+        foreach ([1, 2, 3] as $line) {
+            DB::table('cat_receipts_items')->insert(['parent_uuid' => self::A, 'line_no' => $line]);
+        }
+        $page = Livewire::test(WarehouseMap::class)->assertSee('Карта хранилища')->assertSee('Чеки: строки');
+        $nodes = $page->viewData('nodes');
+        $this->assertCount(count(config('dalion_objects')), $nodes);
+        $this->assertSame([4, 2, 0], [$nodes['Catalog_Чеки']['rows'], $nodes['Catalog_Номенклатура']['rows'], $nodes['Catalog_Склады']['rows']]);
+        $this->assertSame(['3', '6'], [$page->viewData('totals')['С данными'], $page->viewData('totals')['Записей']]);
+        $pairs = array_map(fn ($l) => [$l['from'], $l['to']], $page->viewData('links'));
+        $this->assertContains([$nodes['Catalog_Чеки']['id'], $nodes['Catalog_Номенклатура']['id']], $pairs); // through the receipt lines
+
+        DB::table('cat_products')->delete();
+        $this->assertSame(2, Livewire::test(WarehouseMap::class)->viewData('nodes')['Catalog_Номенклатура']['rows']); // kept for 10 minutes
+        $this->assertSame(0, $page->call('refreshStats')->viewData('nodes')['Catalog_Номенклатура']['rows']);
     }
 
     public function test_monitoring_shows_job_states(): void
@@ -542,7 +740,7 @@ class WarehouseTest extends TestCase
         $this->assertSame(['date_from' => '2026-12-01', 'date_to' => '2026-12-10'], $answer['summary']['previous']);
         $this->assertNull($this->tool('compare_periods', ['date_from' => '2025-01-01', 'date_to' => '2025-01-02'])['rows'][0]['revenue'] ?? null);
 
-        $this->expectException(\App\Services\Mcp\ToolException::class);
+        $this->expectException(ToolException::class);
         $this->tool('compare_periods', ['date_from' => '2026-10-01', 'date_to' => '2026-12-15', 'compare_with' => 'previous_month']);
     }
 
@@ -642,6 +840,9 @@ class WarehouseTest extends TestCase
         $this->assertEquals([3, 1, 1.67, 2.67], [$total['receipts'], $total['return_receipts'], $total['products_per_receipt'], $total['units_per_receipt']]);
         $hours = $this->tool('receipts_report', ['period' => 'this_month', 'group_by' => 'warehouse_hour', 'warehouse' => 'центр'])['rows'];
         $this->assertEqualsCanonicalizing([['Центр', 10, 2, 2], ['Центр', 18, 1, 1]], array_map(fn ($r) => [$r['warehouse'], (int) $r['hour'], $r['receipts'], $r['products_per_receipt']], $hours));
+        foreach (['day' => ['2026-12-21', '2026-12-22'], 'month' => ['2026-12'], 'hour' => ['10', '18']] as $by => $values) {
+            $this->assertSame($values, array_map('strval', array_column($this->tool('receipts_report', ['period' => 'this_month', 'group_by' => $by])['rows'], $by)));
+        }
         $this->assertSame(['Понедельник', 'Вторник'], array_column($this->tool('receipts_report', ['period' => 'this_month', 'group_by' => 'weekday'])['rows'], 'weekday'));
 
         $answer = $this->tool('basket_report', ['period' => 'this_month']);
@@ -725,19 +926,23 @@ class WarehouseTest extends TestCase
 
     public function test_free_sql_reads_only_the_warehouse(): void
     {
-        $guard = app(\App\Services\Mcp\SqlGuard::class);
+        $guard = app(SqlGuard::class);
         DB::table('cat_companies')->insert(['uuid' => self::A, 'name' => 'Фирма; -- app_settings']);
+        $this->assertSame([['Имя' => 1]], array_map(fn ($r) => array_map('intval', $r), $guard->run('select count(*) as "Имя" from cat_companies', 10)));
         $this->assertCount(1, $guard->run("with c as (select name from cat_companies where name like '%; -- app%') select * from c;", 10));
 
         foreach ([
             'delete from cat_companies', 'select * from app_settings', 'select * from "mcp_tokens"', 'select 1; drop table cat_companies',
             'select * from cat_companies -- x', 'select * from sqlite_master', "select pg_read_file('x')", 'select * from SESSIONS',
             'with x as (delete from cat_companies returning *) select * from x', 'select 1) as q; delete from cat_companies',
+            // quotes that would hide a table from the check
+            "select 1 as \"'\", (select max(value) from app_settings) as \"'\"", "select E'\\'', (select max(value) from app_settings), ''",
+            "select '\\'', (select max(token_hash) from mcp_tokens), ''", 'select "value" from "app_settings"', "select get_lock('a', 1)",
         ] as $sql) {
             try {
                 $guard->run($sql, 10);
                 $this->fail("Allowed: {$sql}");
-            } catch (\App\Services\Mcp\ToolException) {
+            } catch (ToolException) {
                 $this->assertSame(1, DB::table('cat_companies')->count());
             }
         }

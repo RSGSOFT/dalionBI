@@ -41,12 +41,14 @@ class Worker
             $this->recover();
             while (now()->lt($deadline) && ($run = $this->next())) {
                 $this->importer->run($run);
+                $this->slowDown($run);
                 $done++;
                 if ($run->mode === 'sample') {
                     AppSetting::set('relations_pending', '1');
                 }
                 $log && $log($run->object->entity.' -> '.$run->status.($run->error ? ' ('.$run->error.')' : ''));
             }
+            $this->prune();
             if (AppSetting::get('relations_pending') === '1' && ! SyncRun::where('status', 'queued')->exists()) {
                 AppSetting::set('relations_pending', '0');
                 $this->relations->fetchMissing(function ($line) use ($log) {
@@ -68,13 +70,38 @@ class Worker
             return $run;
         }
 
-        $object = SyncObject::where('enabled', true)->where('next_run_at', '<=', now())->orderBy('next_run_at')->first();
-        if (! $object) {
-            return null;
+        while ($object = SyncObject::where('enabled', true)->where('next_run_at', '<=', now())->orderBy('next_run_at')->first()) {
+            $object->update(['next_run_at' => $object->computeNextRun()]);
+            if ($run = $object->queueScheduled()) {
+                return $run;
+            }
         }
-        $object->update(['next_run_at' => $object->computeNextRun()]);
 
-        return $object->queueRun('schedule');
+        return null;
+    }
+
+    /** After failures in a row the next start moves away: 20, 40, 80 minutes, at most 4 hours. */
+    private function slowDown(SyncRun $run): void
+    {
+        $object = $run->object;
+        if ($run->status !== 'failed' || ! $object->enabled || $object->schedule_type !== 'interval') {
+            return;
+        }
+        $last = $object->runs()->where('mode', '!=', 'sample')->whereNotNull('finished_at')->orderByDesc('id')->limit(6)->pluck('status');
+        $failed = max($run->attempts, $last->takeWhile(fn ($s) => $s === 'failed')->count());
+        $minutes = max(5, (int) $object->interval_minutes);
+        $object->update(['next_run_at' => now()->addMinutes(max($minutes, min(240, $minutes * 2 ** min(6, $failed - 1))))]);
+    }
+
+    /** Frequent loads would fill the log, so successful ones are kept for three days, and the last of each object always. */
+    private function prune(): void
+    {
+        if (AppSetting::get('runs_pruned_on') === today()->toDateString()) {
+            return;
+        }
+        $keep = SyncRun::selectRaw('max(id) as id')->groupBy('sync_object_id')->pluck('id');
+        SyncRun::where('mode', 'quick')->where('status', 'success')->where('finished_at', '<', now()->subDays(3))->whereNotIn('id', $keep)->delete();
+        AppSetting::set('runs_pruned_on', today()->toDateString());
     }
 
     /** Loads left "running" by a closed console or a reboot continue from their saved place. */

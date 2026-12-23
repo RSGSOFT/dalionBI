@@ -195,6 +195,42 @@ class SyncObject extends Model
         ]);
     }
 
+    /** The load that is due now, or null when the user stopped the first full load and it should wait for them. */
+    public function queueScheduled(): ?SyncRun
+    {
+        if ($active = $this->runs()->whereIn('status', ['queued', 'running'])->first()) {
+            return $active;
+        }
+        $long = $this->runs()->whereIn('mode', ['history', 'reload'])->orderByDesc('id')->first();
+        if ($this->defaultMode() === 'history' && $long?->status === 'stopped') {
+            return null;
+        }
+        // A failed long load goes on from its saved place. A reload gives up after 5 tries, so that new data still comes.
+        if ($long?->status === 'failed' && ($long->mode === 'history' ? $this->history_done_at === null : $long->attempts < 5)) {
+            $long->update(['status' => 'queued', 'stop_requested' => false]);
+
+            return $long;
+        }
+
+        return $this->queueRun('schedule', $this->scheduledMode());
+    }
+
+    /**
+     * Frequent loads read from the day of the newest stored record, usually one day. Once a day, after 02:00, the last recent_days are read
+     * again to pick up documents changed later; a failed check is tried three times.
+     */
+    private function scheduledMode(): string
+    {
+        $mode = $this->defaultMode();
+        if ($mode !== 'recent' || $this->schedule_type !== 'interval') {
+            return $mode;
+        }
+        $checks = $this->runs()->whereIn('mode', ['recent', 'history', 'reload'])
+            ->where('finished_at', '>=', now()->subHours(2)->startOfDay()->addHours(2))->pluck('status');
+
+        return $checks->contains('success') || $checks->count() >= 3 ? 'quick' : 'recent';
+    }
+
     public function defaultMode(): string
     {
         return match (true) {

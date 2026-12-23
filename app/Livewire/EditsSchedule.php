@@ -9,7 +9,7 @@ trait EditsSchedule
 {
     public string $scheduleType = 'daily';
 
-    public $intervalMinutes = 120;
+    public $intervalMinutes = 20;
 
     public string $dailyAt = '02:00';
 

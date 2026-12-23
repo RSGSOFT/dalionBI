@@ -101,12 +101,12 @@
                     @if ($open)
                         <div class="mt-3 space-y-4">
                             @if ($current->byDate())
-                                <div><label class="label" for="recentDays">Перепроверять последние, дней</label><input class="field" id="recentDays" type="number" wire:model="recentDays">@error('recentDays') <p class="error" role="alert">{{ $message }}</p> @enderror<p class="hint mt-1">Каждая загрузка заново читает эти дни, чтобы учесть исправления в 1С.</p></div>
+                                <div><label class="label" for="recentDays">Перепроверять последние, дней</label><input class="field" id="recentDays" type="number" wire:model="recentDays">@error('recentDays') <p class="error" role="alert">{{ $message }}</p> @enderror<p class="hint mt-1">Раз в сутки, после 02:00, эти дни читаются заново, чтобы учесть исправления в 1С. Остальные загрузки по интервалу начинают со дня последней загруженной записи, обычно это один день.</p></div>
                             @endif
                             @if ($current->kind === 'ref')
-                                <div><label class="label" for="pageSize">Записей в одном запросе к 1С</label><input class="field" id="pageSize" type="number" wire:model="pageSize">@error('pageSize') <p class="error" role="alert">{{ $message }}</p> @enderror<p class="hint mt-1">Уменьшите, если 1С не успевает ответить.</p></div>
+                                <div><label class="label" for="pageSize">Записей в одном запросе к 1С, не больше</label><input class="field" id="pageSize" type="number" wire:model="pageSize">@error('pageSize') <p class="error" role="alert">{{ $message }}</p> @enderror<p class="hint mt-1">Система сама уменьшает запрос, когда 1С отвечает медленно.</p></div>
                             @elseif ($current->kind === 'period')
-                                <div><label class="label" for="sliceDays">Дней в одном запросе к 1С</label><input class="field" id="sliceDays" type="number" wire:model="sliceDays">@error('sliceDays') <p class="error" role="alert">{{ $message }}</p> @enderror<p class="hint mt-1">Уменьшите, если 1С не успевает ответить.</p></div>
+                                <div><label class="label" for="sliceDays">Дней в одном запросе к 1С, не больше</label><input class="field" id="sliceDays" type="number" wire:model="sliceDays">@error('sliceDays') <p class="error" role="alert">{{ $message }}</p> @enderror<p class="hint mt-1">Система сама уменьшает запрос, когда 1С отвечает медленно.</p></div>
                             @endif
                             <dl class="space-y-1 text-xs text-zinc-600">
                                 <div><dt class="inline">Объект в 1С:</dt> <dd class="inline font-mono break-all">{{ $current->entity }}</dd></div>

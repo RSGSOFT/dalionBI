@@ -1,5 +1,5 @@
 <div class="max-w-5xl space-y-5">
-    <div><h1 class="text-xl font-semibold">Расписание</h1><p class="text-sm text-zinc-600">Общее время для группы. Для отдельных данных своё время задаётся в их настройках.</p></div>
+    <div><h1 class="text-xl font-semibold">Расписание</h1><p class="text-sm text-zinc-600">Общее время для группы. Для отдельных данных своё время задаётся в их настройках. Продажи, чеки и документы по умолчанию обновляются каждые 20 минут небольшими запросами, справочники и остатки: ночью.</p></div>
     <div aria-live="polite">@if ($message) <p class="note note-ok">{{ $message }}</p> @endif</div>
     <div class="panel divide-y divide-zinc-200">
         @foreach ($groups as $prefix => $g)
